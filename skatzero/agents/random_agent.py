@@ -9,11 +9,9 @@ class RandomAgent():
         return np.random.choice(list(state['legal_actions'].keys()))
 
     def eval_step(self, state):
-        probs = [0 for _ in range(self.num_actions)]
-        for i in state['legal_actions']:
-            probs[i] = 1/len(state['legal_actions'])
+        prob = 1 / len(state['legal_actions'])
 
         info = {}
-        info['probs'] = {state['raw_legal_actions'][i]: probs[list(state['legal_actions'].keys())[i]] for i in range(len(state['legal_actions']))}
+        info['probs'] = {tuple(action) if isinstance(action, list) else action: prob for action in state['raw_legal_actions']}
 
         return self.step(state), info

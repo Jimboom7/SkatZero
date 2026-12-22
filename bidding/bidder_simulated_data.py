@@ -19,7 +19,8 @@ class SimulatedDataBidder:
         self.load_data()
 
 
-    def get_bid_list(self):
+    @staticmethod
+    def get_bid_list():
         bids_game = [23, 35, 46, 59] # Null
         for base in range(9, 13):
             bids_game = np.concatenate((bids_game, base * np.arange(2, 13))) # Farbspiel bis Spiel 12
@@ -74,7 +75,7 @@ class SimulatedDataBidder:
 
             # Schneider: value ausrechnen
             rewards_schneider = copy.deepcopy(self.rewards[game_mode])
-            rewards_schneider[3] = -130 # normaler Sieg reicht nicht: gilt als verloren!
+            rewards_schneider[3] = self.rewards[game_mode][2] # normaler Sieg reicht nicht: gilt als verloren!
             value = 0
             for outcome_ind in range(6):
                 value += np.interp(normal_value, self.values[game_mode], self.dists[game_mode][:, outcome_ind]) * rewards_schneider[outcome_ind]
@@ -82,8 +83,8 @@ class SimulatedDataBidder:
 
             # Schwarz: value ausrechnen
             rewards_schwarz = copy.deepcopy(self.rewards[game_mode])
-            rewards_schwarz[3] = -130 # normaler Sieg reicht nicht: gilt als verloren!
-            rewards_schwarz[4] = -130 # Schneider reicht leider auch nicht: gilt als verloren!
+            rewards_schwarz[3] = self.rewards[game_mode][2] # normaler Sieg reicht nicht: gilt als verloren!
+            rewards_schwarz[4] = self.rewards[game_mode][2] # Schneider reicht leider auch nicht: gilt als verloren!
             value = 0
             for outcome_ind in range(6):
                 value += np.interp(normal_value, self.values[game_mode], self.dists[game_mode][:, outcome_ind]) * rewards_schwarz[outcome_ind]

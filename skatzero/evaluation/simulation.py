@@ -1,4 +1,3 @@
-import time
 import os
 import subprocess
 import sys
@@ -53,8 +52,10 @@ def act(act_num, env, result, count, num_games, lock, seed):
             with lock:
                 if count.value >= num_games:
                     break
+                game_id = count.value
                 count.value += 1
                 env.base_seed = count.value + seed
+                env.dealer_id = game_id # Every process has its own env: take the deal from the shared counter, so no deal is played twice
             _, _payoffs = env.run(is_training=False)
             for i, _ in enumerate(payoffs):
                 with lock:
@@ -62,7 +63,7 @@ def act(act_num, env, result, count, num_games, lock, seed):
     except KeyboardInterrupt:
         pass
     except Exception as e:
-        print('Exception in worker process %i', i)
+        print(f'Exception in worker process {act_num}')
         raise e
 
 
@@ -82,11 +83,10 @@ def tournament(env, num, num_actors, seed):
             actor.start()
             actor_list.append(actor)
 
-        while count.value < num:
-            time.sleep(1)
-
-        for actor in actor_list:
-            actor.terminate()
+        for actor in actor_list: # Wait for the last games, otherwise they are counted without a result
+            actor.join()
+        if any(actor.exitcode != 0 for actor in actor_list):
+            raise RuntimeError('At least one evaluation process failed.')
 
         payoffs = [0 for _ in range(env.num_players)]
         for i in range(env.num_players):
@@ -197,7 +197,7 @@ def set_dealer_data(match, gametype):
         dealer.bids[2] = swap_bids(dealer.bids[2], 'D', match.gameType[0])
 
     dealer.blind_hand = match.is_hand
-    dealer.open_hand = False
+    dealer.open_hand = match.gameType.startswith('NO') # NO and NOH
 
     return dealer
 

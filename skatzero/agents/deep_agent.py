@@ -36,7 +36,9 @@ class DMCAgent:
         action = action_keys[action_idx]
 
         info = {}
-        info['values'] = {state['raw_legal_actions'][i]: float(values[i]) for i in range(len(action_keys))}
+        # Discards are lists of two cards, which can't be used as a key
+        actions = [tuple(action) if isinstance(action, list) else action for action in state['raw_legal_actions']]
+        info['values'] = {actions[i]: float(values[i]) for i in range(len(action_keys))}
 
         return action, info
 

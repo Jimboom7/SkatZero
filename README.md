@@ -74,7 +74,15 @@ To get the AI move for a specific gamestate, run the following command:
 python api.py ARGUMENTS
 ```
 
-Arguments are described in the `api.py` file.
+Arguments are described in the `api.py` file. The last line of the output is the decision of the AI. Invalid arguments are rejected with an error message.
+
+For many requests use the permanent service, because it only has to load the models once. It is only reachable locally and takes the same arguments as text (default port: 8001):
+```sh
+python api.py SERVER
+curl --data "BID CJ,DJ,DA,DK,DQ,D7,C9,HA,HT,HK 0" http://127.0.0.1:8001
+```
+
+In suit games and Grand, an endgame search decides in the last 4 tricks between cards that are (almost) equal for the network (`skatzero/evaluation/endgame.py`).
 
 ### Training
 

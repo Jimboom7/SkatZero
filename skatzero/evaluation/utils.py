@@ -1,6 +1,6 @@
 import functools
 
-from skatzero.game.utils import card_suit_as_number, card_rank_as_number, compare_cards
+from skatzero.game.utils import card_suit_as_number, card_rank_as_number, compare_cards, get_points
 
 
 def swap_colors(cards, color1, color2):
@@ -81,6 +81,21 @@ def check_trick(trick, action, player_nr, trump):
     if not compare_cards(highest_card, card3, trump, suit):
         trick_winner = player_nr
     print(player_number_to_name(trick_winner) + " wins the Trick: " + format_card(card1) + ", " + format_card(card2) + ", " + format_card(card3) + "\n")
+
+def get_trick_result(trick, trump):
+    """ trick: 3 tuples of (player_id, card). Returns the index of the winning card and the points. """
+    winner = 0
+    card1 = trick[0][1]
+    card2 = trick[1][1]
+    card3 = trick[2][1]
+    highest_card = card1
+    if not compare_cards(card1, card2, trump, card1[0]):
+        highest_card = card2
+        winner = 1
+    if not compare_cards(highest_card, card3, trump, card1[0]):
+        winner = 2
+    points = get_points(card1) + get_points(card2) + get_points(card3)
+    return winner, points
 
 def player_number_to_name(player_nr):
     player = 'Soloplayer'

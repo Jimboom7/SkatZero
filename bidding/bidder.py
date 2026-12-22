@@ -9,6 +9,22 @@ from skatzero.game.utils import evaluate_null_strength, get_points
 from skatzero.test.utils import available_actions, construct_state_from_history
 from bidding.bidder_simulated_data import SimulatedDataBidder
 
+# The Null models underestimate their own results. Expected value reported by the model -> average result
+# (Seeger-Fabian) with these models on ~2300 Null and ~2400 Null Ouvert games from the ISS logs.
+# Needs to be measured again for new Null models.
+NULL_CALIBRATION = {
+    'N': ([-136, -100, -75, -50, -25, 0, 25, 50, 73],
+          [-136, -85, -67, -43, -11, 21, 40, 55, 73]),
+    'NO': ([-182, -140, -100, -65, -35, 0, 30, 60, 80, 96],
+           [-182, -128, -101, -67, -24, 23, 62, 85, 91, 96])
+}
+
+def calibrate_null_value(game_mode, value):
+    if game_mode not in NULL_CALIBRATION:
+        return value
+    model_values, results = NULL_CALIBRATION[game_mode]
+    return float(np.interp(value, model_values, results))
+
 class Bidder:
 
     def __init__(self, env, raw_state, pos = "0", gegenreizung_penalties = {'D': 0, 'G': 0, 'N': 0, 'NO': 0, 'DH': 0, 'GH': 0, 'NH': 0, 'NOH': 0}):
@@ -103,10 +119,10 @@ class Bidder:
                 values.append(max(vals_cards))
             self.env.game.state = original_state
             values.sort()
-            if self.pos == 1: # Middlehand: Take average of 10 worst discards of opponent
-                return sum(values[:5]) / 5
+            if self.pos == 1: # Middlehand: Average of all possible leads. The opponent doesn't know our cards, so he rarely finds the worst one.
+                return sum(values) / len(values)
             else: # Backhand: Can't simulate 2 discards, so take an average that is usually close to that
-                return sum(values[-10:]) / 10
+                return sum(values[-18:]) / 18
 
     def get_blind_hand_values(self):
         values = []
@@ -157,7 +173,7 @@ class Bidder:
             # Performance hotfix -> TODO: Make better
             if (len(self.estimates[game_mode]) > 5 and (sum(self.estimates[game_mode]) / len(self.estimates[game_mode])) < -90 or
                 len(self.estimates[game_mode]) > 20 and (sum(self.estimates[game_mode]) / len(self.estimates[game_mode])) < -60):
-                if game_mode in ['C', 'S', 'H', 'D'] and raw_state_gamemode_prep['current_hand'][0][0] != 'D' and raw_state_gamemode_prep['current_hand'][1][0] != 'D':
+                if game_mode in ['C', 'S', 'H', 'D'] and not any(card[0] == 'D' or card[1] == 'J' for card in raw_state_gamemode_prep['current_hand'][:2]):
                     continue
                 if game_mode in ['N', 'NO'] and raw_state_gamemode_prep['current_hand'][0][1] not in ['7', '8', '9'] and raw_state_gamemode_prep['current_hand'][1][1] not in ['7', '8', '9']:
                     continue
@@ -186,7 +202,9 @@ class Bidder:
 
             self.env.game.state = original_state
 
-            bid_value_table_game = self.simulated_data_bidder.get_bid_value_table(raw_state_gamemode_prep, game_mode, best_val, penalty=True)
+            # Only the bidding compares with an absolute threshold, so only the table is calibrated (not the estimates used to choose a game)
+            bid_value_table_game = self.simulated_data_bidder.get_bid_value_table(raw_state_gamemode_prep, game_mode,
+                                                                                  calibrate_null_value(game_mode, best_val), penalty=True)
             bid_value_table_skat = np.maximum(bid_value_table_skat, bid_value_table_game)
 
             self.estimates[game_mode].append(best_val)

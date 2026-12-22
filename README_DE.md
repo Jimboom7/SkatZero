@@ -83,7 +83,15 @@ Mit dem folgenden Befehl kann man die Aktion der KI für einen spezifischen Spie
 python api.py ARGUMENTS
 ```
 
-Die Argumente sind in der Datei `api.py` beschrieben.
+Die Argumente sind in der Datei `api.py` beschrieben. Die letzte Zeile der Ausgabe ist die Entscheidung der KI. Ungültige Argumente werden mit einer Fehlermeldung abgelehnt.
+
+Bei vielen Anfragen lohnt sich der dauerhaft laufende Dienst, da er die Modelle nur einmal laden muss. Er ist nur lokal erreichbar und nimmt dieselben Argumente als Text entgegen (Standard-Port: 8001):
+```sh
+python api.py SERVER
+curl --data "BID CJ,DJ,DA,DK,DQ,D7,C9,HA,HT,HK 0" http://127.0.0.1:8001
+```
+
+Bei Farb- und Grandspielen entscheidet in den letzten 4 Stichen eine Endspielsuche zwischen den Karten, die das Netz als (fast) gleichwertig ansieht (`skatzero/evaluation/endgame.py`).
 
 ### Training
 

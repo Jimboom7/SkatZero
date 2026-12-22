@@ -74,6 +74,11 @@ def process_action_seq(sequence, player_id, length=30):
         sequence = empty_sequence
     return sequence
 
+def get_effective_suit(card, trump):
+    if trump is not None and (card[1] == 'J' or card[0] == trump):
+        return 'trump'
+    return card[0]
+
 def calculate_missing_cards(player_id, trace, trump, card_encoding):
     matrix = np.zeros([4, 8], dtype=np.int8)
     trick_counter = 0
@@ -84,9 +89,7 @@ def calculate_missing_cards(player_id, trace, trump, card_encoding):
         if trick_counter % 3 == 1:
             base_card = card
         if trick_counter % 3 == 0 or (trick_counter % 3 == 2 and len(trace) == trick_counter):
-            if (player_card[0] == base_card[0]
-                or ((((player_card[1] == 'J' or player_card[0] == trump) and
-                    (base_card[1] == 'J' or base_card[0] == trump))) and trump is not None)):
+            if get_effective_suit(player_card, trump) == get_effective_suit(base_card, trump): # Jacks are trump, not their printed suit
                 continue
             if (base_card[1] == 'J' and trump is not None) or base_card[0] == trump:
                 if trump != 'J': # Grand

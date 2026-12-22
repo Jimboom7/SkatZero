@@ -4,26 +4,48 @@ It allows the AI to bid, declare, and play cards based on the game state.
 
 Arguments:
     BID hand, pos
-    SKAT_OR_HAND_DECL, hand, pos, bid1, bid2, bid_that_won
-    DISCARD_AND_DECL, hand, pos, bid1, bid2, bid_that_won
-    CARDPLAY, gametype(D,G,N +H or +O), hand, pos, points_self, points_other, bid1, bid2, skat1, skat2, soloplayer_open_cards(only for NO), played_cards
+    SKAT_OR_HAND_DECL, hand (10 cards), pos, bid1, bid2, bid_that_won
+    DISCARD_AND_DECL, hand (12 cards), pos, bid1, bid2, bid_that_won
+    CARDPLAY, gametype, hand, pos, points_soloplayer, points_opponents, bid1, bid2, skat1, skat2, is_hand, self, soloplayer_open_cards, played_cards
+    SERVER [port]
+
+    pos: 0 = forehand, 1 = middlehand, 2 = backhand
+    bid1, bid2: highest bid of the next / the second next player (CARDPLAY: next to the soloplayer), 0 = passed
+    gametype: D, H, S, C, G or N
+    skat1, skat2: ?? if unknown (opponents and hand games)
+    is_hand: 1 for hand games, else 0
+    self: 0 = soloplayer, 1 = player after the soloplayer, 2 = player before the soloplayer
+    soloplayer_open_cards: remaining cards of the soloplayer in ouvert games, else ??
+    played_cards: self and card of every played card in the correct order, can be left out before the first card
+
+SERVER starts a permanent service on localhost (default port 8001). It takes the same arguments as text and doesn't have to load the models for every call:
+    curl --data "BID CJ,DJ,DA,DK,DQ,D7,C9,HA,HT,HK 0" http://127.0.0.1:8001
+The answer is the output of the script. Invalid arguments are answered with status 400 and a message.
 
 Example calls:
     BID CJ,DJ,DA,DK,DQ,D7,C9,HA,HT,HK 0
-    SKAT_OR_HAND_DECL CJ,DJ,DA,DK,DQ,D7,C9,HA,HT,HK,CT,ST 0 0 0 18
+    SKAT_OR_HAND_DECL CJ,DJ,DA,DK,DQ,D7,C9,HA,HT,HK 0 0 0 18
     DISCARD_AND_DECL CJ,DJ,DA,DK,DQ,D7,C9,HA,HT,HK,CT,ST 0 0 0 18
-    CARDPLAY D CJ,DJ,DA,DT,DQ,D8,C7,SA,S9 0 25 0 0 30 DK D7 0 0 1HT,2HA,0D8
+    CARDPLAY D CJ,DJ,DA,DT,DQ,D9,C7,SA,S9 1 25 0 0 30 DK D7 0 0 ?? 2HA,0D8,1HT
 """
+import contextlib
 import copy
+import functools
+import io
+import shlex
 import sys
 import os
 import time
+import traceback
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
+from api_input import InputError, check_arguments
 from bidding.bidder import Bidder
 from skatzero.env.skat import SkatEnv
 from skatzero.evaluation.simulation import load_model
-from skatzero.evaluation.utils import swap_bids, swap_colors
-from skatzero.game.utils import compare_cards, get_points, init_32_deck
+from skatzero.evaluation.endgame import search_endgame
+from skatzero.evaluation.utils import get_trick_result, swap_bids, swap_colors
+from skatzero.game.utils import init_32_deck
 from skatzero.test.utils import available_actions, construct_state_from_history
 
 def parse_history(history, trump): # Parsing history in the form of "1HT,2HA,0H8,..."
@@ -61,7 +83,8 @@ def parse_bid(bid_value, pos, bids, bid_jacks):
 
     return bids, bid_jacks
 
-def prepare_env():
+@functools.lru_cache(maxsize=None) # The server only loads the models once
+def load_agents():
     basedir = os.path.dirname(os.path.realpath(__file__))
 
     agents = []
@@ -76,6 +99,10 @@ def prepare_env():
     # for i in range(0, 3):
     #     agents.append(load_model(basedir + "/models/checkpoints/skat_lstm_N/" + str(i) + "_3800.pth"))
 
+    return agents
+
+def prepare_env():
+    agents = load_agents()
     env = SkatEnv()
 
     env.set_agents(agents)
@@ -133,6 +160,8 @@ def prepare_state_for_cardplay(raw_state, env, args):
     raw_state['open_hand'] = False
     if args[12] != '??':
         raw_state['soloplayer_open_cards'] = args[12].split(',')
+        if args[1] in ['H', 'S', 'C']:
+            raw_state['soloplayer_open_cards'] = swap_colors(raw_state['soloplayer_open_cards'], 'D', args[1])
         raw_state['open_hand'] = True
 
     raw_state['trace'] = []
@@ -351,6 +380,7 @@ def cardplay(args, recursed=False):
         print(card_to_play)
     if recursed:
         return max_value
+    values = info['values']
     if len(raw_state["current_hand"]) > 1 and len(raw_state["trick"]) == 2 and args[1] != 'N': # full trick: check if self is next, then calculate next state and best discard value for each card
         card_values = {}
         for card_swapped in raw_state['actions']:
@@ -360,7 +390,7 @@ def cardplay(args, recursed=False):
                 card = card_swapped
             current_state = copy.deepcopy(raw_state)
             current_state['trick'].append((0, card_swapped))
-            winner, points = check_trick(current_state['trick'], raw_state['trump'])
+            winner, points = get_trick_result(current_state['trick'], raw_state['trump'])
             if winner != 2:
                 if args[1] in ['H', 'S', 'C']:
                     card_values[card_swapped] = info['values'][card_swapped]
@@ -390,26 +420,24 @@ def cardplay(args, recursed=False):
         if args[1] in ['H', 'S', 'C']:
             card_to_play = swap_colors([card_to_play], 'D', args[1])[0]
         print(card_to_play)
+        values = card_values
 
-def check_trick(trick, trump):
-    winner = 0
-    card1 = trick[0][1]
-    card2 = trick[1][1]
-    card3 = trick[2][1]
-    highest_card = card1
-    if not compare_cards(card1, card2, trump, card1[0]):
-        highest_card = card2
-        winner = 1
-    if not compare_cards(highest_card, card3, trump, card1[0]):
-        winner = 2
-    points = get_points(card1) + get_points(card2) + get_points(card3)
-    return winner, points
+    search_values = search_endgame(raw_state, values)
+    if search_values is not None: # Several cards are (almost) equal for the network
+        print("After endgame search:")
+        for card, value in sorted(search_values.items(), key=lambda x: -x[1]):
+            print(swap_colors([card], 'D', args[1])[0] if args[1] in ['H', 'S', 'C'] else card, round(value, 2))
+        card_to_play = max(search_values, key=search_values.get)
+        if args[1] in ['H', 'S', 'C']:
+            card_to_play = swap_colors([card_to_play], 'D', args[1])[0]
+        print(card_to_play)
 
-if __name__ == '__main__':
-    ACCURACY = 231 # Number of Iterations for Skat simulation
-    BID_THRESHOLD = -5 # How aggressive should the AI bid? 0 is average best return if the opponents never play themselves, -20 is average considering opponent solo games (default: -5)
+ACCURACY = 231 # Number of Iterations for Skat simulation
+BID_THRESHOLD = -5 # How aggressive should the AI bid? 0 is average best return if the opponents never play themselves, -20 is average considering opponent solo games (default: -5)
 
-    arguments = sys.argv[1:]
+def run_command(arguments):
+    """ Prints the result, the last line is the decision. """
+    check_arguments(arguments)
 
     if arguments[0] == 'BID':
         bid(arguments, ACCURACY, BID_THRESHOLD)
@@ -418,7 +446,55 @@ if __name__ == '__main__':
     elif arguments[0] == 'DISCARD_AND_DECL':
         declare(arguments)
     elif arguments[0] == 'CARDPLAY':
-        if arguments[1] in ['D', 'H', 'S', 'C', 'G', 'N']:
-            cardplay(arguments)
-        else:
-            print("Wrong Gamemode")
+        cardplay(arguments)
+
+def parse_request(text):
+    try:
+        return shlex.split(text.decode('utf-8'))
+    except ValueError as e: # Wrong encoding or quotes
+        raise InputError(str(e)) from e
+
+class RequestHandler(BaseHTTPRequestHandler):
+    def do_POST(self):
+        length = min(int(self.headers.get('Content-Length') or 0), 10000)
+        text = self.rfile.read(length)
+        output = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(output):
+                run_command(parse_request(text))
+            self.answer(200, output.getvalue())
+        except InputError as e:
+            self.answer(400, f'Invalid arguments: {e}\n')
+        except Exception as e: # pylint: disable=broad-except
+            traceback.print_exc()
+            self.answer(500, f'Internal error: {type(e).__name__}: {e}\n')
+
+    def answer(self, status, text):
+        body = text.encode('utf-8')
+        self.send_response(status)
+        self.send_header('Content-Type', 'text/plain; charset=utf-8')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, format, *args): # One line per request is not needed
+        pass
+
+def start_server(port):
+    load_agents()
+    server = HTTPServer(('127.0.0.1', port), RequestHandler) # Requests are answered one after another, the feature transformation is not thread safe
+    print(f'SkatZero is listening on http://127.0.0.1:{port}', flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+if __name__ == '__main__':
+    command = sys.argv[1:]
+    if command and command[0] == 'SERVER':
+        start_server(int(command[1]) if len(command) > 1 else 8001)
+    else:
+        try:
+            run_command(command)
+        except InputError as input_error:
+            sys.exit(f'Invalid arguments: {input_error}')
