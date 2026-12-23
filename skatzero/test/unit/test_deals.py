@@ -243,6 +243,20 @@ class TestDeals(unittest.TestCase):
                         self.assertTrue(all(900 < count < 1100 for count in torch.bincount(deals['start']).tolist()))
                         self.assertEqual(len(deals['hands'].flatten(1).unique(dim=0)), n)
 
+    def test_stock(self):
+        """ deal returns every deal of new_deals only once, mixed, and the tensors still belong together """
+        def get_rows(deals):
+            return torch.cat([torch.cat([value.reshape(len(value), -1).long() for value in part.values()], 1) for part in deals if len(part['start']) > 0])
+        for device in DEVICES:
+            for gametype, n in [('D', 1000), ('N', 200)]:
+                generator = DealGenerator(gametype, device, seed=1, shuffles=256)
+                created, new_deals = list(generator.stock), generator.new_deals
+                generator.new_deals = lambda start: created.append(new_deals(start)) or created[-1] # pylint: disable=cell-var-from-loop
+                returned = [generator.deal(i) for i in (n, 1, 0, n, n)]
+                self.assertEqual(len(get_rows(returned).unique(dim=0)), 3 * n + 1)
+                self.assertTrue(torch.equal(get_rows(returned + generator.stock).unique(dim=0), get_rows(created).unique(dim=0)))
+                self.assertGreater(min(torch.bincount(returned[0]['start'][:n // 2], minlength=3).tolist()), n // 10)
+
     def test_seed(self):
         for device in DEVICES:
             generators = [DealGenerator('D', device, seed, shuffles=256) for seed in (1, 1, 2)]

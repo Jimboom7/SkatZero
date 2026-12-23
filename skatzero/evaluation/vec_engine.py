@@ -329,7 +329,10 @@ def load_onnx(file):
     return net
 
 def read_from_git(commit, file):
-    result = subprocess.run(['git', 'show', f'{commit}:{file}'], capture_output=True, check=False)
+    try:
+        result = subprocess.run(['git', 'show', f'{commit}:{file}'], capture_output=True, check=False)
+    except FileNotFoundError:
+        raise FileNotFoundError(f'git:{commit} needs the program git') from None
     if result.returncode != 0:
         raise FileNotFoundError(f'{file} of commit {commit} not found, maybe "git fetch --unshallow origin" helps: {result.stderr.decode().strip()}')
     return result.stdout

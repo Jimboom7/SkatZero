@@ -81,7 +81,7 @@ class TestSources(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             save_checkpoint(folder, '100', positions=(0, 2))
             for source, message in [(f'{folder}:100', '1_100.pth not found'), (f'{folder}:200', '0_200.pth not found'), (folder, 'D_0.pth not found'),
-                                    ('no_folder:last', 'no_folder'), ('git:0123456789', 'D_0.pth of commit 0123456789')]:
+                                    ('no_folder:last', 'no_folder'), ('git:0123456789', 'D_0.pth of commit 0123456789|needs the program git')]:
                 with self.assertRaisesRegex(FileNotFoundError, message):
                     load_nets(source, 'D')
 
