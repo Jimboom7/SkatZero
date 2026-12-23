@@ -250,7 +250,8 @@ class DMCTrainer:
             for i in range(self.num_actors):
                 actor = ctx.Process(
                     target=act,
-                    args=(i, device, self.T, free_queue[device], full_queue[device], models[device], buffers[device], self.env))
+                    args=(i, device, self.T, free_queue[device], full_queue[device], models[device], buffers[device], self.env),
+                    daemon=True) # Actors never stop on their own, the main process ends them
                 actor.start()
                 actor_processes.append(actor)
 
@@ -265,6 +266,8 @@ class DMCTrainer:
                     self.B,
                     local_lock
                 )
+                if frames >= self.total_frames: # Stopped while waiting for the batch
+                    break
                 _stats = learn(
                     position,
                     models,
@@ -318,7 +321,8 @@ class DMCTrainer:
                 'optimizer_state_dict': [optimizer.state_dict() for optimizer in optimizers],
                 "stats": stats,
                 'frames': frames,
-            }, self.checkpointpath)
+            }, self.checkpointpath + '.tmp')
+            os.replace(self.checkpointpath + '.tmp', self.checkpointpath) # Ctrl+C while saving can't destroy the last checkpoint
 
             # Save the weights for evaluation purpose
             savename = int(frames / 1000000)
@@ -344,6 +348,7 @@ class DMCTrainer:
                     checkpoint(frames)
 
                 if os.path.isfile("./done"):
+                    self.total_frames = 0 # Also stops the learner threads
                     break
 
                 end_time = timer()
@@ -361,6 +366,13 @@ class DMCTrainer:
                     pprint.pformat(stats),
                 )
         except KeyboardInterrupt:
+            self.total_frames = 0
+            for device in self.device_iterator: # Ctrl+C stops the actors too: Release the learner threads that wait for them
+                for p in range(self.num_players):
+                    for m in range(self.num_threads * self.B):
+                        full_queue[device][p].put(m % self.num_buffers)
+            for thread in threads:
+                thread.join()
             return
         else:
             for thread in threads:
