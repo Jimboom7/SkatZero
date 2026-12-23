@@ -2,6 +2,7 @@ import numpy as np
 
 import torch
 from torch import nn
+from torch.nn import functional as F
 
 class DMCNet(nn.Module):
     def __init__(
@@ -34,6 +35,18 @@ class DMCNet(nn.Module):
         x = torch.cat((obs, actions), dim=1)
         values = self.fc_layers(x).flatten()
         return values
+
+    def action_values(self, obs, history, rows, *cards):
+        """
+        Same values as forward, but every state is only calculated once, no matter how many actions it has.
+        rows: index of the state for every action, cards: index (0-31) of its card. Discards have two of them.
+        """
+        lstm_out, (_, _) = self.lstm(history)
+        weight, bias = self.fc_layers[0].weight, self.fc_layers[0].bias
+        x = F.linear(torch.cat([lstm_out[:,-1,:], obs], dim=-1), weight[:,:-32], bias)[rows]
+        for card in cards:
+            x = x + weight[:,-32:].t()[card] # The action is one hot: Its part of the first layer is one column of the weights
+        return self.fc_layers[1:](x).flatten()
 
 class DMCNetLSTM(DMCNet):
     """ Compatibility for older models"""
