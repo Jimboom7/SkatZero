@@ -103,6 +103,17 @@ python train.py
 
 Die meisten Parameter in der Datei können in der Regel unverändert bleiben. Lediglich der zu trainierende Spielmodus, sowie die Anzahl der Akteure sollte an die eigene Hardware angepasst werden.
 
+#### Schnelles Training auf der GPU (Farbspiel und Grand)
+
+`train_fast.py` spielt tausende Spiele gleichzeitig auf der GPU, statt eines Spiels pro CPU-Prozess. Netze, Features, Belohnungen und Lernverfahren sind gleich, und beide Trainer können die Checkpoints des anderen fortsetzen. Null braucht weiterhin `train.py`.
+```sh
+python benchmark.py D
+python train_fast.py D mein_lauf_D --init skat_lstm_D --frames 500
+```
+`benchmark.py` prüft die Engine auf der eigenen GPU und zeigt die schnellsten Einstellungen. `train_fast.py` startet einen neuen Lauf in `models/checkpoints/mein_lauf_D` aus dem Ordner `skat_lstm_D` (oder aus `models/latest`) und trainiert 500 Millionen Züge. Derselbe Befehl setzt einen unterbrochenen Lauf fort. Mit `--coach` werden vor allem noch offene Spiele gespielt (Coach-guided Learning, siehe [DouZero+](https://arxiv.org/abs/2204.02558)). Alle Optionen: `python train_fast.py --help`
+
+Die Befehle für den aktuellen Verbesserungsplan stehen in der [Anleitung zu Phase 1](docs/ANLEITUNG_PHASE1.md).
+
 ### Evaluation
 
 Mit folgendem Befehl können die Modelle evaluiert werden:
@@ -113,6 +124,17 @@ python evaluate.py
 
 Dabei lässt man eine bestimmte Modellversion mehrere Spiele gegen ein anderes Modell spielen, um die Performance zu überprüfen.
 Um die Modelle festzulegen, die evauliert werden muss die `evaluate.py` Datei bearbeitet werden.
+
+Für Farbspiel und Grand gibt es einen deutlich schnelleren Vergleich, der auch den statistischen Fehler zeigt:
+```sh
+python duel.py D mein_lauf_D:last models/latest --deals 50000
+```
+Beide Modelle spielen dieselben Deals als Alleinspieler und als Gegenspieler. Ein Modell ist ein Ordner (`models/latest`), ein Checkpoint (`<Ordner>:<Version>`, `:first` oder `:last`) oder ein Commit (`git:<Commit>`). `--test` ist nur für Endmessungen gedacht, mit diesen Deals sollten keine Versionen ausgewählt werden.
+
+`average_checkpoints.py` mittelt die Gewichte der letzten Checkpoints eines Trainings und vergleicht das Ergebnis mit der besten Version:
+```sh
+python average_checkpoints.py D skat_lstm_D:17200 --last 10 20 50
+```
 
 ### Spielen
 

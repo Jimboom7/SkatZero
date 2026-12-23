@@ -92,6 +92,15 @@ python train.py
 ```
 Most of the parameters in the file can usually be kept at the default. The target game mode as well as the number of actors should be changed depending on your hardware.
 
+#### Fast training on the GPU (suit games and Grand)
+
+`train_fast.py` plays thousands of games at once on the GPU, instead of one game per CPU process. The networks, features, rewards and the learning are the same, and both trainers can continue the checkpoints of the other one. Null still needs `train.py`.
+```sh
+python benchmark.py D
+python train_fast.py D my_run_D --init skat_lstm_D --frames 500
+```
+`benchmark.py` checks the engine on your GPU and shows the fastest settings. `train_fast.py` starts a new run in `models/checkpoints/my_run_D` from the folder `skat_lstm_D` (or from `models/latest`) and trains for 500 million moves. The same command continues an interrupted run. With `--coach` mainly deals that are still open are played (coach-guided learning, see [DouZero+](https://arxiv.org/abs/2204.02558)). All options: `python train_fast.py --help`
+
 ### Evaluation
 
 To evaluate the trained models, run the following command:
@@ -100,6 +109,17 @@ python evaluate.py
 ```
 This will let a specific version of a model play multiple games against another model, to check how much the performance increased.  
 Modify the `evaluate.py` file to specify which models to evaluate against.
+
+For suit games and Grand there is a much faster comparison, which also shows the statistical error:
+```sh
+python duel.py D my_run_D:last models/latest --deals 50000
+```
+Every model plays the same deals as soloplayer and as opponents. A model is a folder (`models/latest`), a checkpoint (`<folder>:<version>`, `:first` or `:last`) or a commit (`git:<commit>`). Use `--test` only for final measurements, these deals should not be used to choose between versions.
+
+`average_checkpoints.py` averages the weights of the last checkpoints of a training and compares the result with the best version:
+```sh
+python average_checkpoints.py D skat_lstm_D:17200 --last 10 20 50
+```
 
 ### Play
 

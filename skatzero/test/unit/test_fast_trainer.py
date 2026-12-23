@@ -1,4 +1,6 @@
+import contextlib
 import csv
+import io
 import math
 import os
 import signal
@@ -41,6 +43,9 @@ class TrainerTest(unittest.TestCase):
         self.old_folder = os.getcwd()
         os.chdir(self.folder.name)
         torch.manual_seed(0)
+        output = contextlib.redirect_stdout(io.StringIO())
+        output.__enter__()
+        self.addCleanup(output.__exit__, None, None, None)
 
     def tearDown(self):
         os.chdir(self.old_folder)

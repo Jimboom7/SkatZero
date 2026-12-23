@@ -1,3 +1,5 @@
+import contextlib
+import io
 import logging
 import multiprocessing
 import os
@@ -38,8 +40,9 @@ class TestOldTrainer(unittest.TestCase):
     def train(self, total_frames, save_interval=1000):
         self.close_logs()
         threads, sleep = threading.active_count(), time.sleep
-        trainer = DMCTrainer(SkatEnv(gametype='D'), cuda='', load_model=True, xpid='test', savedir='.', save_interval=save_interval, num_actors=1,
-                             training_device='cpu', total_frames=total_frames, batch_size=2, unroll_length=10, num_buffers=5, num_threads=1)
+        with contextlib.redirect_stderr(io.StringIO()): # Messages of the FileWriter
+            trainer = DMCTrainer(SkatEnv(gametype='D'), cuda='', load_model=True, xpid='test', savedir='.', save_interval=save_interval, num_actors=1,
+                                 training_device='cpu', total_frames=total_frames, batch_size=2, unroll_length=10, num_buffers=5, num_threads=1)
         with patch('skatzero.dmc.trainer.time.sleep', lambda seconds: sleep(seconds / 50)):
             trainer.start()
         self.assertEqual(threading.active_count(), threads) # No learner thread is left

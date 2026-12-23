@@ -26,6 +26,8 @@ Hinweise für die Cloud-Session: `test_data.py` braucht PyTorch. Der Klon ist fl
 
 **Ausgangsbranch:** `claude/admiring-ritchie-ekbje6` (enthält `bugfixes` plus diesen Plan). `main` ist älter, ihm fehlen die Korrekturen aus `88c9cb4`.
 
+**Stand:** Phase 0 und 1 sind umgesetzt, die Läufe auf dem PC stehen aus. Befehle in der [Anleitung zu Phase 1](ANLEITUNG_PHASE1.md), Ergebnisse und Abweichungen in Anhang D. Die Abschnitte 3.5, 6 und 7 beschreiben die ursprüngliche Planung.
+
 ## 2. Empfehlungen, sortiert nach Mehrwert
 
 | # | Maßnahme | Herkunft | Beleg |
@@ -54,7 +56,7 @@ Der Lernkern ist korrekt übernommen: Ziel = Endergebnis für alle Züge (γ = 1
 ### 3.3 Karten- und Feature-Kodierung (muss für alte Netze exakt so bleiben)
 - Kartenindex: `Farbposition * 8 + Rang`, Ränge 7 8 9 Q K T A J. Karo ist bei D immer Position 0. Übrige Farben absteigend nach `100*eigene − 10*fremde + (Ass auf der Hand)`, ohne Buben gezählt, Gleichstand in der Reihenfolge D H S C. Buben haben feste Zeilen C S H D in Spalte 7.
 - Aktion: One-Hot (32), beim Drücken zwei Einsen. IDs: Karte = Index, Drücken = `(id1+1)*100+id2`.
-- Alleinspieler D/G (555): eigene Hand 0, fremde Karten 32, Stichkarte 1 64, Stichkarte 2 96, Skat 128, Fehlfarben links 160, gespielt links 192, Fehlfarben rechts 224, gespielt rechts 256, eigene Augen 288 (121), gegnerische Augen 409 (121), Drücken-Flag 530, Vorhand-Position 531 (3, nur beim Drücken), Gebot links 534 (5), rechts 539 (5), Buben links 544 (5), rechts 549 (5), Handspiel 554. Modelle vor September 2024 haben 551 Eingaben, dort fehlen 530–533.
+- Alleinspieler D/G (555): eigene Hand 0, fremde Karten 32, Stichkarte 1 64, Stichkarte 2 96, Skat 128, Fehlfarben links 160, gespielt links 192, Fehlfarben rechts 224, gespielt rechts 256, eigene Augen 288 (121), gegnerische Augen 409 (121), Drücken-Flag 530, Vorhand-Position 531 (3, nur beim Drücken), Gebot links 534 (5), rechts 539 (5), Buben links 544 (5), rechts 549 (5), Handspiel 554. Modelle vor dem 22. September 2024 haben 551 Eingaben: Bis zum 19. September fehlen 530–533, danach stattdessen 526–529 (117–120 gegnerische Augen). `load_net` in `vec_engine.py` erkennt beide Formate.
 - Gegenspieler D/G (573): eigene Hand 0, fremde 32, Stichkarten 64/96, Fehlfarben Alleinspieler 128, gespielt Alleinspieler 160, Fehlfarben Partner 192, gespielt Partner 224, letzte Karte Alleinspieler 256, letzte Karte Partner 288, Augen Gegenspieler 320 (121), Augen Alleinspieler 441 (121), Gebot Partner 562 (5), Buben Partner 567 (5), Handspiel 572.
 - Historie: (10, 105), Stiche rechtsbündig, je Karte 3 (Spieler) + 32 (Karte). Im laufenden Stich sind fehlende Karten nur mit dem Spieler markiert.
 - Null: 314 bzw. 364, siehe `feature_transformations.py`.
@@ -146,7 +148,7 @@ Alles auf Deals des Trainings-Dealers, Netze aus `models/onnx`. „±“ ist ein
 | G 14,19 (`f81950c`) | −4,2 ± 0,9 | −1,5 | −2,6 |
 | G 14,38 (`5f5f02e`) | −0,8 ± 0,8 | +0,2 | −1,0 |
 
-Einschränkung: Zwischen den Ständen wurde auch der Dealer geändert.
+Einschränkung: Zwischen den Ständen wurde auch der Dealer geändert. Gemessen wurde mit den ONNX-Dateien und mit gleicher Drückung für beide Seiten. `duel.py` lädt bei `git:<Commit>` die `.pth`-Dateien, in `28c3d44` und `f81950c` sind das andere Versionen.
 
 ### 5.2 Tempo
 - Heute: rund 9.600 (D) und 8.100 (G) Züge/s aus 16 Prozessen. Die GPU ist damit rechnerisch unter 5 % ausgelastet.
@@ -356,4 +358,66 @@ ultracode: Setze Phase 2 aus docs/VERBESSERUNGSPLAN.md um. Meine Ergebnisse aus 
 
 | Datum | Ergebnis |
 |---|---|
-| 23.12.2026 | Analyse, Plan und Engine-Prototyp. Noch nichts umgesetzt |
+| 23.12.2026 | Analyse, Plan und Engine-Prototyp |
+| 23.12.2026 | Phase 0 und 1 umgesetzt (A1 bis B6), jedes Paket von einem zweiten Agenten geprüft. Nächster Schritt: Läufe auf dem PC nach der [Anleitung](ANLEITUNG_PHASE1.md) |
+
+### D.1 Was es jetzt gibt
+
+| Paket | Dateien |
+|---|---|
+| A1 | Fehler aus 3.5 behoben. Zusätzlich: Der alte Trainer endet jetzt von selbst und bei Strg+C, `model.tar` kann beim Speichern nicht mehr zerstört werden, `build.py` läuft ohne Zusatzpakete |
+| A2 | `skatzero/game/utils.py`, `dealer.py`: 4,3-mal schneller bei identischen Deals |
+| A3 | `duel.py`, `average_checkpoints.py`, Drücken in `skatzero/evaluation/vec_engine.py` |
+| B1 | `skatzero/fast/engine.py` |
+| B2 | `skatzero/fast/deals.py` |
+| B3 | `skatzero/fast/trainer.py`, `train_fast.py`, `benchmark.py` |
+| B4 | `skatzero/fast/coach.py`, Schalter `--coach` |
+| B6 | [Anleitung für den PC](ANLEITUNG_PHASE1.md), README |
+
+### D.2 Abweichungen vom Plan
+
+- **Dealer nicht rotiert:** Die Zeit ging nicht beim Mischen verloren, sondern zu 75 % in der Null-Bewertung. Mit Nachschlagetabellen ist der alte Dealer 4,3-mal schneller und liefert für denselben Seed dieselben Deals wie vorher. Alle Messungen aus Abschnitt 5 bleiben damit wiederholbar.
+- **Deals ohne Hintergrundprozesse:** `deals.py` rechnet das Reizen für tausende Kartenverteilungen gleichzeitig auf der GPU, dort steckt auch die Rotation. Die Verteilung ist exakt die alte, weil jede der drei Hände einmal mit frischem Zufall als Alleinspieler geprüft wird und alle gültigen Deals verwendet werden. Ein Vorrat auf der Platte ist nicht nötig.
+- **Coach lernt mit 1e-3 statt 1e-4:** Mit dem Wert aus DouZero+ filterte er nach 131.000 Farbspielen noch keinen Deal, mit 1e-3 schon ein Drittel. Auch nach fünf Durchgängen war 1e-3 noch leicht besser (Verlust 0,32 statt 0,35 beim Grand).
+- **Mixed Precision nur beim Selbstspiel und mit float16:** Die Kartenwahl verliert dadurch im Mittel 0,0003 Punkte pro Entscheidung, mit bfloat16 wären es 0,01.
+- **Duell mit eigener Drückung:** Jedes Modell drückt selbst, weil das zur Spielstärke gehört. Tabelle 5.1 wurde mit gleicher Drückung gemessen (`--discards models/latest`).
+- **Einige erzwungene Karten werden doch gelernt** (3 % mehr Daten): Das Reizen nutzt beim Handspiel Werte aus dem ersten Stich, die API vergleicht im vorletzten Stich mit dem Wert der letzten Karte.
+- **Weniger Läufe:** Der Kontrolllauf wird zum A/B-Lauf ohne Coach verlängert, der Hauptlauf startet vom Gewinner. Das spart rund 2,5 Mrd. Züge je Spielart.
+
+### D.3 Messungen auf der CPU der Cloud-Session
+
+| Messung | Ergebnis |
+|---|---|
+| Engine gegen `SkatEnv` (24.000 Spiele) und `VecGames` (50.000 Spiele) | keine Abweichung bei Karten, Features, Historie und Ergebnissen, auch bei konstruierten Extremfällen |
+| Dealer, Deals pro Sekunde und Kern (D / G / N) | vorher 354 / 197 / 25, jetzt 1.516 / 867 / 116, `deals.py` 32.500 / 18.900 / 3.460 |
+| `deals.py` gegen Dealer | 138.600 Kartenverteilungen mit denselben Zufallszahlen: keine Abweichung. Häufigkeiten über 1,24 Mio. Deals innerhalb der statistischen Schwankung |
+| Duell, Spiele pro Sekunde und Kern (D / G) | vorher 113 / 82, jetzt 178 / 131 |
+| Tabelle 5.1 wiederholt (`1764454`, je 10.000 Deals) | D −12,95 ± 0,80, G −13,80 ± 1,02 |
+| Coach nach 3 Durchgängen (D: 146.000, G: 111.000 Partien) | D behält 44 % der Deals und verliert 13 % der offenen, G 46 % und 7 % (je 300 Deals) |
+| Trainingsdaten und Lernschritt gegen den alten Trainer | gleich, bis auf die weggelassenen erzwungenen Züge |
+| Wechsel alter → neuer → alter Trainer mit `model.tar` | funktioniert samt Optimizer |
+| Training mit zufälligen Gewichten (Farbe, 2 Mio. Züge, Batch 256) | Verlust des Alleinspielers von 10.400 auf 5.800, Duell gegen den eigenen Start +58,5 ± 2,2 |
+| Weitertrainieren von `models/latest` (Farbe, 3 Mio. Züge) | +1,2 ± 0,5 gegen den Start (15.000 Deals), also nicht schlechter. Für eine Aussage über Fortschritt viel zu kurz |
+
+Die Tests laufen mit PyTorch 2.16 und 2.1.2 (Version, mit der die Modelle exportiert wurden) und mit dem Windows-Python unter Wine. Der GPU-Code lief auf einem simulierten CUDA-Gerät, das gemischte Geräte erkennt.
+
+**Nicht geprüft:** echte GPU, echtes Windows, Läufe über Stunden, das ISS-Log und die alten Checkpoints des Nutzers. **Eine höhere Spielstärke ist noch nicht gemessen.**
+
+### D.4 Funde der Gegenprüfungen, die man kennen sollte
+
+- **Alleinspieler-Netze mit 551 Eingaben gibt es in zwei Formaten** (siehe 3.3). Beim Mitteln und in Duellen wird das jetzt erkannt.
+- **Null weitertrainieren:** Wurde Null nach Juni 2025 (`1fe5cab`) trainiert, enthält dieser `model.tar` die ungeteilte Belohnung. Prüfen in der letzten Zeile von `logs.csv`: `mean_episode_return_0 / mean_episode_return_1` muss bei −4 liegen, nicht bei −1.
+- **Der Coach achtet nur auf Sieg oder Niederlage.** In 84–87 % der aussortierten sicheren Siege ist Schneider noch offen. Rechnerisch sind aber auch mit Coach noch 40 % (Farbe) und 55 % (Grand) der gespielten Deals entschieden, und das Duell zählt Schneider mit. Schneidet der Coach im A/B-Test schlecht ab, ist das der erste Verdacht.
+- **Neue Zufallszahl in `dealer.py`:** Dann muss `deals.py` angepasst werden, `test_deals.py` schlägt absichtlich fehl.
+
+### D.5 Ergebnisse vom PC
+
+Noch offen. Die Dateien landen in `docs/ergebnisse` (Schritt 6 der Anleitung), hier kommt die Zusammenfassung hin.
+
+| Schritt | D | G |
+|---|---|---|
+| Benchmark (Züge/s, Einstellung) | | |
+| Beste Mittelung (N, Score) | | |
+| Kontrolllauf gegen Start | | |
+| Coach gegen ohne Coach nach 2 Mrd. Zügen | | |
+| Hauptlauf gegen `models/latest` (`--test`) | | |
