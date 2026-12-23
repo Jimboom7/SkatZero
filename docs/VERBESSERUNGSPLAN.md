@@ -1,0 +1,359 @@
+# Verbesserungsplan SkatZero
+
+Ziel: deutlich stärkeres **Kartenspiel** nach erneutem Training, bei viel kürzerer Trainingszeit. Basis sind die Paper, die DouZero verbessern, ohne unnötig komplexe Architektur.
+
+Dieses Dokument ist so geschrieben, dass es ohne Vorwissen umgesetzt werden kann. Stand der Analyse: 23.12.2026, Commit `88c9cb4` (Branch `bugfixes`).
+
+## 1. Rahmen
+
+**Entscheidungen des Nutzers**
+- Nur Kartenspiel. Das Reizen (`bidding/`) bleibt, wie es ist, muss aber mit neuen Modellen weiter funktionieren (siehe 8.4).
+- Training auf dem PC des Nutzers: RTX 4070 Ti (12 GB), i7-12700F. Betriebssystem nicht bekannt, der Code muss unter Windows und Linux laufen (`spawn`, keine CUDA-Tensoren zwischen Prozessen).
+- Viele alte Checkpoints und `model.tar` mit Optimizer-Zustand sind vorhanden, aber nur auf diesem PC (`models/checkpoints` ist in `.gitignore`).
+- Coach-guided Learning und Opponent Modeling (DouZero+) sollen berücksichtigt werden, soweit sie Sinn ergeben.
+
+**Arbeitsteilung**
+
+| Cloud-Session (Claude) | PC des Nutzers |
+|---|---|
+| Code, Tests, Mini-Trainingsläufe auf der CPU | GPU-Benchmark, echte Trainingsläufe |
+| Hat keine GPU, kein PyTorch vorinstalliert (`pip install torch` nötig), `onnxruntime` und `numpy` sind da | Hat Checkpoints und ISS-Logs (`SKAT_PATH`) |
+| Liefert fertige Befehle für den PC | Liefert Ergebnisse als Log/CSV zurück |
+
+Trainingserfolge dürfen nie behauptet werden, solange sie nicht auf dem PC gemessen sind.
+
+Hinweise für die Cloud-Session: `test_data.py` braucht PyTorch. Der Klon ist flach (rund 50 Commits), alte Modellstände wie `git:1764454` liegen am Rand davon. Fehlt einer, hilft `git fetch --unshallow origin`.
+
+**Ausgangsbranch:** `claude/admiring-ritchie-ekbje6` (enthält `bugfixes` plus diesen Plan). `main` ist älter, ihm fehlen die Korrekturen aus `88c9cb4`.
+
+## 2. Empfehlungen, sortiert nach Mehrwert
+
+| # | Maßnahme | Herkunft | Beleg |
+|---|---|---|---|
+| 1 | Schnelle Engine: tausende Spiele parallel, Netz auf der GPU | Voraussetzung | Prototyp rund 4-mal schneller auf einem CPU-Kern, mit GPU geschätzt 10- bis 20-mal |
+| 2 | Coach-guided Learning: nur offene Deals spielen | DouZero+ | 56 % (Farbe) und 75 % (Grand) der Deals sind beim Geben entschieden |
+| 3 | Bestehende Modelle weitertrainieren, am Ende mit sinkender Lernrate | KataGo | Lernkurve war nicht flach (Abschnitt 5.1) |
+| 4 | Echtes Residual-Netz, Stärke per Distillation übernehmen | DouZero-ResNet, DouRN, AlphaDou, Kickstarting | 57 % Siege gegen DouZero |
+| 5 | Beim Training alle Karten sehen, Gegenspieler als Team | PerfectDou, FPDou, JP-DouZero, VRPO | PerfectDou schlägt DouZero mit einem Zehntel der Daten |
+| 6 | Ergebnisverteilung statt einer Zahl vorhersagen | AlphaDou, WagerWin, DouMH, Stop Regressing | Stabileres Lernen, nur Ausgabeschicht |
+| 7 | Opponent Modeling als Zusatzausgabe beim Training | DouZero+, GtDou | Kleiner Effekt, fast kostenlos |
+
+## 3. Was man über den bestehenden Code wissen muss
+
+### 3.1 Vergleich mit DouZero
+Der Lernkern ist korrekt übernommen: Ziel = Endergebnis für alle Züge (γ = 1), MSE, RMSprop (lr 1e-4, alpha 0,99, eps 1e-5, momentum 0), Grad-Clip 40, T = 100, B = 32 (3.200 Züge pro Update), 50 Puffer, ε = 0,01, LSTM(105→128) plus 5×512-MLP mit der Aktion als Eingabe, Sync der Aktoren nach jedem Update. Es sickern keine verdeckten Karten in die Eingaben.
+
+### 3.2 Netze und Dateien
+- 9 Netze: Spielart D (alle Farbspiele, Trumpf wird auf Karo getauscht), G, N mal Position 0 (Alleinspieler), 1 (sitzt nach ihm), 2 (sitzt vor ihm).
+- `models/latest/*.pth` und die Checkpoints sind komplett gepickelte `DMCAgent`-Objekte (`agent.net` ist das `DMCNet`).
+- `model.tar`: `model_state_dict` und `optimizer_state_dict` (je Liste mit 3 Einträgen), `stats`, `frames`.
+- `state_dict`: `fc_layers.{0,2,4,6,8,10}.weight/bias`, `lstm.*`. Eingabereihenfolge der ersten Schicht: LSTM-Ausgabe (128), Features, Aktion (32).
+- `frames` zählt die Züge aller drei Positionen zusammen, ein Spiel hat 31 (mit Drücken). 14.630 Mio. sind also rund 470 Mio. Spiele, nicht 1,5 Mrd. wie in der README.
+- Beste Versionen laut `build.py`: D 17170/17200/17200, G 14630, N 5130.
+
+### 3.3 Karten- und Feature-Kodierung (muss für alte Netze exakt so bleiben)
+- Kartenindex: `Farbposition * 8 + Rang`, Ränge 7 8 9 Q K T A J. Karo ist bei D immer Position 0. Übrige Farben absteigend nach `100*eigene − 10*fremde + (Ass auf der Hand)`, ohne Buben gezählt, Gleichstand in der Reihenfolge D H S C. Buben haben feste Zeilen C S H D in Spalte 7.
+- Aktion: One-Hot (32), beim Drücken zwei Einsen. IDs: Karte = Index, Drücken = `(id1+1)*100+id2`.
+- Alleinspieler D/G (555): eigene Hand 0, fremde Karten 32, Stichkarte 1 64, Stichkarte 2 96, Skat 128, Fehlfarben links 160, gespielt links 192, Fehlfarben rechts 224, gespielt rechts 256, eigene Augen 288 (121), gegnerische Augen 409 (121), Drücken-Flag 530, Vorhand-Position 531 (3, nur beim Drücken), Gebot links 534 (5), rechts 539 (5), Buben links 544 (5), rechts 549 (5), Handspiel 554. Modelle vor September 2024 haben 551 Eingaben, dort fehlen 530–533.
+- Gegenspieler D/G (573): eigene Hand 0, fremde 32, Stichkarten 64/96, Fehlfarben Alleinspieler 128, gespielt Alleinspieler 160, Fehlfarben Partner 192, gespielt Partner 224, letzte Karte Alleinspieler 256, letzte Karte Partner 288, Augen Gegenspieler 320 (121), Augen Alleinspieler 441 (121), Gebot Partner 562 (5), Buben Partner 567 (5), Handspiel 572.
+- Historie: (10, 105), Stiche rechtsbündig, je Karte 3 (Spieler) + 32 (Karte). Im laufenden Stich sind fehlende Karten nur mit dem Spieler markiert.
+- Null: 314 bzw. 364, siehe `feature_transformations.py`.
+- Beim Drücken: 12 eigene, 20 fremde Karten, Skat leer, Augen 0/0, leere Historie, keine Fehlfarben.
+- Augen des Alleinspielers enthalten den Skat, außer beim Handspiel. Gegenspieler sehen die Skat-Augen nie, der Skat steckt bei ihnen in „fremde Karten“.
+
+### 3.4 Belohnung
+Grundwert b = 10 (D) oder 24 (G), Handspiel h = 0/1. Gewonnen: `(Stufe + h)*b + 50`, Stufe 2 normal, 3 Schneider (ab 90), 4 Schwarz. Verloren: `−2*(Stufe + h)*b − 90` (Schneider bis 30 Augen). Im Training zusätzlich `(Augen − 60)/30`. Gegenspieler erhalten `−Wert/4`. Die 90 enthält die 40 Punkte der Gegenspieler nach Seeger-Fabian.
+
+### 3.5 Gefundene Fehler (Phase 0)
+
+| Stelle | Problem | Lösung |
+|---|---|---|
+| `skatzero/game/game.py:135-136` | Null-Belohnung der Gegenspieler wird seit `1fe5cab` nicht mehr durch 4 geteilt. Die N-Modelle wurden mit Teilung trainiert (nachgemessen), weiteres Training würde springen | `/ 4` wieder einbauen |
+| `skatzero/test/unit/test_game.py` | 3 von 7 Tests schlagen fehl: `setUp` setzt `game.blind_hand` statt `game.round.blind_hand` (und `open_hand`), dazu der Fehler oben | `setUp` anpassen |
+| `simulation.py:21`, `trainer.py:222,228`, `build.py:9` | `torch.load` lädt ab PyTorch 2.6 standardmäßig nur Gewichte, die gepickelten Objekte scheitern. `requirements.txt` begrenzt die Version nicht | `weights_only=False` (nur eigene Dateien) |
+| `skatzero/game/dealer.py:88` | Verwirft gültige Deals, wenn nicht Spieler 0 das Reizen gewinnt: 4,9 (D), 9,1 (G), 41,2 (N) Mischvorgänge pro Deal, bei Null rund 80 % der Engine-Zeit | Spieler rotieren: Gewinner wird Spieler 0, `starting_player`, Gebote, `is_hand` und Hände mitdrehen. Spieler 0 reizt mit weniger Zufall (`opponent=False`), deshalb Verteilungen vorher/nachher vergleichen |
+| `skatzero/env/supervised.py` | Ungetestet, nutzt nur Karo-Spiele, bricht am Listenende ab | Nicht weiterverfolgen |
+
+Weitere Schwächen: Gegenspieler sehen die Reizhöhe des Alleinspielers nicht. 19–25 % der Trainingsdaten sind erzwungene Züge. Die Farbsortierung ist bei Gleichstand nicht eindeutig.
+
+### 3.6 Warum der `resnet`-Branch nichts aussagt
+- Keine einzige Residual-Verbindung, trotz des Namens. Nur die Historie lief durch ein 3D-CNN mit BatchNorm, danach dasselbe 5×512-MLP.
+- `misc/add_features_to_model.py` legte die 128 LSTM-Eingangsgewichte auf zufällige CNN-Ausgaben.
+- Verglichen wurden 1,97 Mrd. gegen 17,2 Mrd. Züge.
+- Der Evaluationsfehler (behoben in `88c9cb4`) ließ alle 12 Prozesse dieselben Deals spielen: effektiv rund 830 Deals, also ±4 bis 5 Punkte Unsicherheit (95 %).
+- Langsam war er, weil jedes Aktor-Netz einzeln auf der CPU rechnete.
+
+## 4. Was die Paper bringen
+
+Die Werte stammen aus verschiedenen Messungen und sind nur grob vergleichbar. WP = Siegquote, ADP = Punkte pro Spiel. Quellen in Anhang A.
+
+| Paper | Idee | Ergebnis gegen DouZero | Für SkatZero |
+|---|---|---|---|
+| DouZero+ 2022 | Coach, Opponent Modeling | siehe unten | Coach ja, Opponent Modeling klein |
+| DouZero-ResNet | Conv1d-BasicBlocks (80/160/320 Kanäle, je 2 Blöcke), dann 1024-512-256-1 | WP 57,0 %, ADP +0,29, schlägt PerfectDou 52,1 % | Ja |
+| DouRN 2023 | Residual-Blöcke **vor** dem MLP | 4 Blöcke 55,8/56,4 %, 6 Blöcke 57,0 %, reiner Austausch des MLP nur 50,3/50,8 %. Unabhängig (DouRD): 52,5/52,7 % | Ja, 4–6 Blöcke |
+| AlphaDou 2024 | Siegchance und Punkte getrennt: Q = p·Q_win + (1−p)·Q_loss | WP 59,7 %, ADP +0,43, gegen ResNet 52,2 % | Ja (Ausgabe) |
+| PerfectDou 2022 | PPO, Kritiker sieht alle Karten | mit 1e9 Zügen WP 52,4 % gegen DouZero mit 1e10. Ohne Kritiker und Zusatzbelohnung nur 50,9 % gegen DouZero mit 1e9, nur mit Kritiker 73,8 % | Ja, per A/B-Test |
+| VRPO 2026 | PPO mit Q-Kritiker (alle Karten), Expected SARSA(λ) | ADP +0,286 ± 0,004 mit 2,65e9 Zügen, 55 h auf 4× RTX 5090 | Alternative |
+| FPDou 2026 | Beide Bauern im Training als ein Spieler, abwechselnd trainieren | besser als DouZero und PerfectDou, 3-mal kleineres Netz (nur Abstract) | Ein Netz für beide Gegenspieler |
+| JP-DouZero 2023 | Gemeinsamer Q-Wert der Bauern | WP +2,2 Punkte, ADP +0,12 (nur Abstract) | Steckt im Kritiker |
+| MDou 2022 | Ein Netz für alle Rollen | gleich stark, 4 CPU-Kerne + 1 GPU, 30 Tage (nur Abstract) | Nur für die Gegenspieler |
+| DouRD 2026 | Rollen getrennt modellieren | Bauern mit CBAM 56,6 % statt 51,8 %, Landlord mit Attention schlechter, Self-Attention ohne Gewinn | Rollen trennen, kein Transformer |
+| OADMCDou 2024 | Perfect Information mit λ von 1 auf 0 ausblenden, neue Q-Werte auf (1±γ)·alte begrenzen | ADP +0,104 ± 0,041 mit einer GTX 1080 | Begrenzung als optionaler Test |
+| WagerWin 2022 | Siegchance × Wert | schneller und stabiler, Endstärke kaum besser | Ausgabe |
+| DouMH 2024 | Zusätzliche überwachte Ausgaben | über 60 % bei gleicher Zeit (nur Abstract) | Zusatzausgaben |
+| GtDou 2026 | Transformer und Kartenraten | WP 51,2 % | Nein |
+| ODMC 2024, RARSMSDou 2023 | Züge vorab einschränken | bis 74,5 % weniger Zeit (zitiert in DouRD), 58,2 % | Nein, nur 7 % der legalen Karten sind gleichwertig |
+| GuanZero 2024 | Kooperations-Flags als Eingabe | kein Zahlenwert | Nein |
+
+**DouZero+ im Detail** (Kurven aus dem PDF ausgelesen, 6e5 Updates):
+
+| | DouZeros Endstand erreicht nach | ADP am Ende |
+|---|---|---|
+| Coach, Landlord / Bauern | 70 % / 54 % der Schritte | +0,08 / +0,23 |
+| Opponent Modeling, Landlord / Bauern | 86 % / 75 % | +0,06 / +0,11 |
+| Beides | 61 % / 52 % | +0,13 / +0,31 |
+
+Unabhängig nachgemessen (DouRD, Tabelle 6) blieben am Ende nur +0,7 (Bauern) und +1,0 (Landlord) Prozentpunkte. OADMCDou fand mit wenig Rechenzeit gar keinen Vorteil. Der Coach beschleunigt also vor allem.
+
+**Skat-Paper**
+- **SkaRL** (Nov. 2026): ein Transformer für alles, PPO, keine Suche. Schlägt SkatZero (Stand `1fe5cab`) um +1,51 ± 0,21 Seeger-Fabian-Punkte pro Spiel. Einzeln getauscht: Reizen +0,67 ± 0,21, Ansage +0,28 ± 0,25, Alleinspiel −0,22 ± 0,28, **Gegenspiel +0,52 ± 0,23**. Tieferes Netz und Suche mit 12 Deals pro Zug halfen nicht. Ein aus ISS-Partien gelerntes Modell (SL10) liegt weit zurück: SkaRL überholt es nach 3.000 Iterationen, SkatZero erst nach rund 10.000.
+- **Mixed Canonical League** (Dez. 2026): ein Netz für alle Plätze. Warnung: Der abrupte Wegfall des Lehrers ließ die Leistung sofort einbrechen.
+
+**Weitere Grundlagen**
+- Kickstarting: Schüler mit größerem Netz erreicht Zielwerte bis 6,9-mal schneller, übertrifft den Lehrer um 43 %. Der Lehrer muss ausgeblendet werden, ein konstantes Gewicht deckelt die Leistung.
+- Reincarnating RL: Abruptes Abschalten des Lehrers führt zum Einbruch, beim Weitertrainieren hilft eine kleinere Lernrate.
+- KataGo: Senken der Lernrate brachte +239 (40 Blöcke) und +255 Elo (30 Blöcke). Hilfsziele (Besitz, Punkte) sparen Faktor 1,65, spielspezifische Eingaben 1,55.
+- Stop Regressing: Kreuzentropie statt MSE ist bei verrauschten Zielen robuster.
+- Big 2 (2026): PPO schlägt Monte Carlo bei sehr kleinem Budget (320.000 Spiele), aktuelles Selbstspiel schlägt einen Checkpoint-Pool.
+
+## 5. Messungen mit den vorhandenen Modellen
+
+Alles auf Deals des Trainings-Dealers, Netze aus `models/onnx`. „±“ ist ein Standardfehler. **Duell-Score** = Ergebnis von A als Alleinspieler gegen B minus umgekehrt, auf denselben Deals (wie `evaluate.py`). Umrechnung: `a/3 + b/6` Seeger-Fabian-Punkte pro Spiel (a = Gewinn als Alleinspieler, b = als Gegenspieler).
+
+### 5.1 Lernkurve: Das Training war nicht ausgereizt
+
+| Ältere Version (Commit) | Rückstand zur neuesten | davon Alleinspiel | davon Gegenspiel |
+|---|---|---|---|
+| D 9,20 Mrd. (`1764454`) | −13,6 ± 0,7 | −3,7 | −9,9 |
+| D 13,57 (`af025d8`) | −4,3 ± 0,7 | −1,3 | −3,0 |
+| D 14,69 (`64dd1e3`) | −3,2 ± 0,6 | −0,8 | −2,4 |
+| D 16,41 (`28c3d44`) | −0,6 ± 0,6 | +0,2 | −0,8 |
+| D 16,95 (`f81950c`) | −1,6 ± 0,6 | −1,3 | −0,3 |
+| G 9,98 (`1764454`) | −14,2 ± 0,9 | −4,5 | −9,8 |
+| G 10,81 (`af025d8`) | −8,6 ± 0,9 | −2,9 | −5,7 |
+| G 11,45 (`64dd1e3`) | −6,6 ± 0,9 | −1,3 | −5,3 |
+| G 14,19 (`f81950c`) | −4,2 ± 0,9 | −1,5 | −2,6 |
+| G 14,38 (`5f5f02e`) | −0,8 ± 0,8 | +0,2 | −1,0 |
+
+Einschränkung: Zwischen den Ständen wurde auch der Dealer geändert.
+
+### 5.2 Tempo
+- Heute: rund 9.600 (D) und 8.100 (G) Züge/s aus 16 Prozessen. Die GPU ist damit rechnerisch unter 5 % ausgelastet.
+- Ein Kern, nur Kartenspiel, gleiche Netze: alte Engine 40 (D) / 39 (G) Spiele/s, Prototyp 159 / 163. Regeln plus Features 126.000–142.000 Züge/s, nur Regeln 3,7 Mio.
+- Im Prototyp entfallen 96 % der Zeit auf das Netz. Mit GPU sind gerechnet 100.000 Züge/s und mehr realistisch, **gemessen ist das nicht**.
+- Geben: 4,6 (D), 8,8 (G), 41,7 ms (N) pro Deal und Kern.
+
+### 5.3 Lernsignal
+- Reststreuung des Ergebnisses im ersten Stich: 70–100 Punkte. Beste und zweitbeste Karte liegen im Median nur 1–4 Punkte auseinander.
+- Vergleicht man zwei Karten auf demselben Deal, sinkt die Varianz um etwa Faktor 2,3. Das ist die Obergrenze für die Perfect-Information-Baseline.
+- Bei strategisch identischen Stellungen (gleichwertige Farben vertauscht) weichen die Kartenwerte um 4–7 Punkte ab. Eine Entscheidung mit mehr als 1 Punkt Unterschied kippt in 4–10 % dieser Fälle.
+
+### 5.4 Coach (je 384 Deals, 23 leicht variierte Partien pro Deal)
+
+| | Farbe | Grand |
+|---|---|---|
+| Sieger steht praktisch fest (≤ 5 % oder ≥ 95 %) | 56 % | 75 % |
+| Siegchance 10–90 % | 40 % | 19 % |
+| Filter 10–90 % mit einfachem Coach: behaltene Deals | 45 % | 34 % |
+| Anteil offener Deals vorher → nachher | 45 → 80 % | 26 → 52 % |
+| Dabei verlorene offene Deals | 20 % | 31 % |
+| Bei Filter 30–70 % (wie DouZero+) verlorene offene Deals | 64 % | 67 % |
+
+Der einfache Coach war eine logistische Regression auf die drei Werte der vorhandenen Netze.
+
+### 5.5 Opponent Modeling (Sicht der Gegenspieler, Unsicherheit über die Karten des Alleinspielers in Bit)
+
+| | Farbe | Grand |
+|---|---|---|
+| Bekannte Fehlfarben und Kartenzahl | 11,81 | 12,09 |
+| + typische Alleinspieler-Hand | 9,64 | 10,30 |
+| + Spielverlauf und Reizung | 9,25 (−4,0 %) | 9,82 (−4,7 %) |
+
+### 5.6 Schon geprüft, nicht wiederholen
+
+| Idee | Ergebnis |
+|---|---|
+| Gewichte von 3 weit auseinanderliegenden Checkpoints mitteln | D +0,3 ± 0,5, G 0,0 ± 0,7. Mit vielen dichten Checkpoints noch offen (Phase 0) |
+| Ensemble aus 3 Checkpoints | D +0,5 ± 0,5, G +1,6 ± 0,7. Als Lehrer brauchbar |
+| Farbsymmetrie zur Spielzeit mitteln | D +0,2 ± 0,3, G −0,7 ± 0,5 |
+| Zufallszüge (ε = 1 %) reduzieren | Nur 8–11 % der Varianz, lohnt kaum |
+| Gleichwertige Karten zusammenfassen | Nur 7 % der legalen Karten |
+
+## 6. Phase 0: Messlatte und Korrekturen
+
+1. Fehler aus 3.5 beheben, alle Unit-Tests grün.
+2. `vec_engine.py` als Standard-Duell ausbauen: mehrere Prozesse, `.pth`-Modelle direkt laden, optional ISS-Deals (`set_dealer_data` in `simulation.py`). 50.000 Deals ergeben rund ±0,3 (D) und ±0,4 (G).
+3. Feste Seeds trennen: Entwicklungs-Deals zum Auswählen, Test-Deals nur für die Endmessung.
+4. Skript für den PC: Gewichte der letzten 10, 20 und 50 Checkpoints mitteln (`state_dict`) und gegen den besten Stand duellieren. Kostet kein Training.
+
+## 7. Phase 1: Engine und Coach mit dem alten Netz
+
+Neues Paket `skatzero/fast/`, der alte Trainer bleibt unverändert nutzbar.
+
+### 7.1 Engine (`engine.py`)
+- `VecGames` aus `skatzero/evaluation/vec_engine.py` auf PyTorch-Tensoren übertragen, lauffähig auf `cpu` und `cuda`.
+- Ergänzen: Drücken (66 Paare, Zustand siehe 3.3), Trainingsbelohnung, später Null (Spielende beim ersten Stich des Alleinspielers, Rangfolge 7 8 9 T J Q K A, Ouvert-Karten).
+- **Test:** Züge, Features, Historie und Ergebnis bitgenau gleich zu `VecGames` und `SkatEnv`.
+
+### 7.2 Deals (`deals.py`)
+- Hintergrundprozesse nutzen den vorhandenen `Dealer` und liefern Deals **vor** dem Drücken: 12/10/10 Karten (beim Handspiel 10/10/10 + Skat), Vorhand, Handspiel, Gebote, Buben.
+- Bei 100.000 Zügen/s werden rund 3.200 Spiele/s gebraucht, mit Coach zwei- bis dreimal so viele Deals. Deshalb zuerst die Rotation aus 3.5. Reicht das nicht: Vorrat auf der Platte (rund 20 Mio. Deals) und Deals mehrfach verwenden.
+
+### 7.3 Trainer (`trainer.py`, Einstieg `train_fast.py`)
+- Ein Prozess: 4.096–8.192 Spiele im Gleichschritt spielen, danach auf diesen Zügen lernen, wiederholen.
+- Erst alles wie bisher (RMSprop, lr 1e-4, 3.200 pro Update, ε = 1 %, Belohnung), nur erzwungene Züge weglassen. Start von `model.tar` samt Optimizer und `frames`.
+- Speichert `model.tar` und `.pth` im alten Format, damit `evaluate.py`, `test.py` und `build.py` weiter funktionieren.
+- Zuschaltbar: Lernrate per Cosinus von 1e-4 auf 1e-5, EMA der Gewichte (0,999), Mixed Precision, `torch.compile` (unter Windows optional).
+- `benchmark.py` misst auf dem PC Züge/s, getrennt nach Regeln, Features, Netz und Lernen.
+
+### 7.4 Coach (`coach.py`)
+- Kleines Netz: alle Karten vor dem Drücken (Alleinspieler, links, rechts, Skat beim Handspiel je 32), Vorhand (3), Handspiel (1), dann 3 Schichten à 256, Ausgabe P(Alleinspieler gewinnt). Verlust: BCE mit dem Spielergebnis, Adam 1e-4 (wie im DouZero+-Code). Es darf aus allen Spielen lernen, weil der Filter nur von seinen Eingaben abhängt.
+- Gespielt wird nur bei β ≤ P ≤ 1−β. β startet bei 0 und steigt auf **0,1**. DouZero+ geht bis 0,3, das kostet bei Skat zwei Drittel der offenen Deals.
+- **Kalibrierung schützen**, weil das Reizen die Modellwerte nutzt:
+  - rund 25 % der Deals bleiben ungefiltert,
+  - Drück-Entscheidungen werden nur aus ungefilterten Deals gelernt,
+  - Handspiele werden nie gefiltert (`Bidder.get_blind_hand_values` nutzt Werte aus dem ersten Stich).
+- Warum das zulässig ist: Entschiedene Deals ändern die Reihenfolge der Karten nicht, sie fügen nur Rauschen hinzu. Die absoluten Werte verschieben sich aber.
+
+### 7.5 Läufe auf dem PC
+
+| Schritt | Umfang | Abnahme |
+|---|---|---|
+| Benchmark | Minuten | ≥ 50.000 Züge/s, sonst CPU-Variante mit mehreren Prozessen und Zeitplan anpassen |
+| Kontrolle | 0,5 Mrd. Züge ohne Coach | Nicht schwächer als der Startpunkt |
+| A/B Coach | je 2 Mrd. Züge mit/ohne, gleicher Start | Coach übernehmen, wenn der Vorsprung ≥ 2 Standardfehler ist, verglichen nach Zügen und nach Zeit |
+| Hauptlauf | rund 8 Mrd. Züge je D und G, die letzten 2 Mrd. mit sinkender Lernrate | Duell-Score ≥ +2 |
+
+Bei 100.000 Zügen/s dauern 8 Mrd. rund 22 Stunden, mit dem alten Trainer 230–270.
+
+## 8. Phasen 2 bis 4
+
+### 8.1 Phase 2: Netz auswählen und Stärke übertragen
+- **Aufbau:** je Spielart ein Netz für den Alleinspieler und **eines für beide Gegenspieler** (Positions-Flag). Alle 32 Karten in einem Durchlauf bewerten, illegale maskieren. Drücken als zwei Einzelentscheidungen nacheinander.
+- **Eingaben zusätzlich:** Reizhöhe des Alleinspielers als nötige Spielstufe (Gebot / Grundwert der echten Trumpffarbe), wer den Stich gerade hat, Augen im Stich, höchste verbliebene Karte je Farbe, eindeutige Farbsortierung bei Gleichstand. Die API braucht dafür ein optionales Argument.
+- **Ausgaben je Karte:** 6 Ergebnisklassen (Eigenschwarz, Eigenschneider, verloren, gewonnen, Schneider, Schwarz) und erwartete Augen. Kartenwert = Summe Wahrscheinlichkeit × Belohnung + Augen/30.
+- **Zusatzausgaben nur im Training:** Verteilung der verdeckten Karten, welche Seite jede Karte bekommt (Gewicht je 0,1).
+- **Kandidaten:** V0 altes Netz (Vergleich), V1 LSTM plus 4–6 Residual-Blöcke (LayerNorm, 512–1024 breit), V2 wie V1, aber Historie pro Karte (Stich, Position, Spieler) statt LSTM, V3 wie V2 mit CBAM nur für die Gegenspieler. Kein BatchNorm, kein Transformer.
+- **Offline-Auswahl:** einmalig 10–20 Mio. Partien der besten Modelle erzeugen (kompakt: Kartenverteilung + 30 Züge). Alle Kandidaten gleich lang trainieren, auf zurückgehaltenen Partien vergleichen: Vorhersagefehler, Abweichung vom Lehrer, Züge/s.
+- **Distillation:** Lehrer = bestes Modell oder Mittel aus 3–5 Checkpoints. Verlust: Huber auf die Kartenwerte aller legalen Karten + KL der Softmax-Verteilungen (Temperatur rund 2 Punkte, Gegenspieler 0,5) + Kreuzentropie auf das echte Ergebnis. Am Ende auch Stellungen aus Partien des Schülers.
+- **Abnahme:** höchstens 0,5 Punkte schwächer als der Lehrer (50.000 Deals).
+
+### 8.2 Phase 3: Selbstspiel mit dem neuen Netz
+- Deep Monte Carlo plus Coach. AdamW 3e-4 auf 1e-5, Lehrer-Gewicht linear über 1–2 Mrd. Züge auf 0.
+- **A/B-Test Perfect-Information-Baseline:** Ein Hilfsnetz V(h) sieht alle Karten und sagt das Ergebnis vorher (nur im Training). Das Spielnetz liefert zusätzlich einen Vorteil A(s, a), trainiert auf `R − V(h)`, gespielt wird die Karte mit dem höchsten A. Unverzerrt, weil der Spieler nur s kennt: `E[R − V(h) | s, a] = Q(s, a) − E[V(h) | s]`, und der zweite Term hängt nicht von a ab. Für V(h) den Stand vor dem Update verwenden. Dieser Zuschnitt auf Deep Monte Carlo ist eine eigene Übertragung von PerfectDou und so nicht veröffentlicht.
+- **Falls das nicht reicht: VRPO.** Kritiker Q(s, a) mit allen Karten, `V = Σ π(a|s) Q(s,a)`, `δ = r + V(s') − Q(s,a)`, Vorteil `Q(s,a) − V(s) + Σ λ^k δ`, Kritikerziel `Q(s,a) + Σ λ^k δ`, λ = 0,95, γ = 1, PPO-Clip, KL zur Gleichverteilung, 4 Epochen, 4 Minibatches. Das Paper zeigt, dass der Vorteil gegenüber GAE bei fast deterministischer Spielweise schrumpft.
+- Weitere optionale Tests: Update-Begrenzung (OADMCDou), eine Seite einfrieren und die andere trainieren (FPDou, sinnvoll für das Gegenspiel).
+- Hauptlauf rund 8 Mrd. Züge je Spielart. **Ziel:** Duell-Score ≥ +6 gegen die heutigen Modelle (z. B. +2 allein, +4 gegen), rund +1,3 Punkte pro Spiel.
+
+### 8.3 Zeitrahmen
+Mit allen Tests rund 150 Stunden für D und G zusammen bei 100.000 Zügen/s, bei 50.000 rund 300. Bisher waren es 1.000. Null (rund 6 % der Spiele) zuletzt.
+
+### 8.4 Phase 4: Übernahme
+- `build.py` (ONNX), `api.py`, `deep_agent.py`: Kartenwerte in der alten Skala liefern (Gegenspieler `/4`).
+- Neu messen: `bidding/data/*` (mit `bidding/analyseOutcomes.py`), `NULL_CALIBRATION` in `bidding/bidder.py`, `MARGIN_SOLOPLAYER`/`MARGIN_OPPONENT` in `endgame.py`.
+- Vergleich im ganzen Spiel inklusive Reizen, gespiegelt wie bei SkaRL: jeder Deal mit A allein gegen 2×B und umgekehrt, auf allen drei Plätzen.
+
+## 9. Bewusst nicht empfohlen
+
+- Supervised Learning mit ISS-Partien: Die eigenen Modelle sind der bessere Lehrer.
+- Transformer, Suche zur Spielzeit, nur ein größeres Netz.
+- PPO von null: verschenkt die vorhandene Stärke.
+- Eigene Netze für Kartenraten oder Vorauswahl von Karten.
+
+## 10. Regeln für die Umsetzung
+
+- Erst Tests gegen die alte Engine, dann Tempo. Bitgenaue Gleichheit ist Pflicht, solange alte Netze benutzt werden.
+- Pro A/B-Test nur eine Änderung. Verbesserung zählt erst ab 2 Standardfehlern auf den Entwicklungs-Deals, endgültig auf den Test-Deals.
+- Immer gegen dieselben festen Gegner messen (heutige Modelle), nicht nur gegen den Vorgänger.
+- Bestehende Einstiegspunkte (`train.py`, `evaluate.py`, `test.py`, `api.py`) lauffähig halten.
+- Stil des Repos: kurze englische Kommentare, einfache Funktionen, README in beiden Sprachen pflegen.
+- Diese Datei fortschreiben: Ergebnisse und Entscheidungen in Anhang D eintragen.
+
+## Anhang A: Quellen
+
+Direkt lesbar über den Link, wenn nicht anders vermerkt. PDFs lädt der `web-fetch`-Agent herunter und nennt den lokalen Pfad, danach mit `Read` öffnen. **P** = in dieser Analyse als PDF gelesen.
+
+| Paper | Link |
+|---|---|
+| DouZero | https://arxiv.org/abs/2106.06135 , Code https://github.com/kwai/DouZero |
+| DouZero+ **P** | https://arxiv.org/pdf/2204.02558 , Code https://github.com/submit-paper/Doudizhu (Coach in `coach_netwrok/dmc/`, Opponent Modeling in `oppo_modeling/`) |
+| Full DouZero+ | https://ieeexplore.ieee.org/document/10197166 (nur Abstract) |
+| DouZero-ResNet | https://github.com/Vincentzyx/Douzero_Resnet (`douzero/dmc/models.py`) |
+| DouRN | https://arxiv.org/abs/2403.14102 |
+| AlphaDou | https://arxiv.org/abs/2407.10279 , Code https://github.com/RuBP17/AlphaDou |
+| PerfectDou | https://arxiv.org/abs/2203.16406 , Vergleichstabelle https://github.com/godmoves/perfectdou |
+| VRPO **P** (S. 1–11 gelesen, Anhang mit Hyperparametern S. 12–38 noch nicht) | https://arxiv.org/pdf/2605.19235 |
+| FPDou | https://openreview.net/forum?id=SLGJSecXSw (sperrt automatische Abrufe, im Browser lesbar) |
+| JP-DouZero | https://ieeexplore.ieee.org/document/10415578 (nur Abstract) |
+| MDou | https://doi.org/10.1109/TG.2022.3223926 (nur Abstract) |
+| RARSMSDou | https://doi.org/10.1109/TETCI.2023.3303251 (nur Abstract) |
+| WagerWin | https://doi.org/10.1109/TG.2022.3226526 (nur Abstract) |
+| DouMH | https://doi.org/10.1145/3703187.3703237 (nur Abstract) |
+| DouRD **P** | https://wydawnictwo.pan.pl/index.php/bpasts/article/download/1342/998/4919 |
+| OADMCDou | https://www.ijcai.org/proceedings/2024/0660.pdf , Text https://ijcai.org/proceedings/2024/660.md |
+| GtDou | https://doi.org/10.1109/gaiis69281.2026.11519303 (nur Abstract) |
+| ODMC | https://doi.org/10.1016/j.asoc.2024.111545 (nur über DouRD zitiert) |
+| CAPRE_DMC (Bauern-Kooperation) | https://doi.org/10.1016/j.asoc.2025.113823 (gesperrt, nicht gelesen) |
+| Übersichtsarbeit DouDizhu 2026 | https://doi.org/10.36227/techrxiv.177281409.97588134/v1 (gesperrt, nicht gelesen) |
+| GuanZero, DanZero+ | https://arxiv.org/abs/2402.13582 , https://arxiv.org/abs/2312.02561 |
+| SkaRL **P** | https://zenodo.org/api/records/24393692/files/SkaRL.pdf/content (DOI 10.5281/zenodo.24393692) |
+| Mixed Canonical League Play for Skat | https://arxiv.org/abs/2612.10070 |
+| Kickstarting, Reincarnating RL | https://arxiv.org/abs/1803.03835 , https://arxiv.org/abs/2206.01626 |
+| Stop Regressing | https://arxiv.org/abs/2403.03950 |
+| KataGo | https://arxiv.org/abs/1902.10565 , https://github.com/lightvector/KataGo/blob/master/TrainingHistory.md |
+| Big 2 Selbstspiel | https://arxiv.org/abs/2605.28863 |
+| Kritiker mit Zusatzwissen (Theorie) | https://arxiv.org/abs/2105.11674 |
+
+## Anhang B: Arbeitspakete und Abhängigkeiten
+
+| Paket | Inhalt | Braucht |
+|---|---|---|
+| A1 | Fehler aus 3.5 (ohne Dealer), Tests grün | – |
+| A2 | Dealer-Rotation mit Verteilungsvergleich | – |
+| A3 | Duell ausbauen, Skript zum Mitteln der Checkpoints | – |
+| B1 | Torch-Engine mit Drücken, Gleichheitstests | – |
+| B2 | Deal-Prozesse | A2 |
+| B3 | Trainer im alten Format, Benchmark | B1, B2 |
+| B4 | Coach mit Filter- und Kalibrierungsregeln | B3 |
+| B5 | Mini-Lauf auf der CPU: Fortsetzen, Speichern, Laden, Verlust sinkt | B3, B4 |
+| B6 | Anleitung und Befehle für den PC | B5 |
+| C | Phase 2, erst nach den Ergebnissen vom PC | B6 |
+
+A1–A3 und B1 können parallel laufen. Die erste Umsetzungs-Session endet nach B6.
+
+## Anhang C: Start-Prompts
+
+**Session 1 (Phase 0 und 1)**
+
+```
+ultracode: Setze Phase 0 und Phase 1 aus docs/VERBESSERUNGSPLAN.md um (Pakete A1 bis B6). Lies zuerst den ganzen Plan, er enthält alle nötigen Infos.
+
+Basis ist der Branch claude/admiring-ritchie-ekbje6, nicht main. Installiere PyTorch (CPU) zum Testen. Bearbeite unabhängige Pakete parallel und lass jedes Paket von einem zweiten Agenten kritisch prüfen, der versucht, Fehler nachzuweisen.
+
+Pflicht: Die neue Engine stimmt bei legalen Karten, Features, Historie und Ergebnissen bitgenau mit SkatEnv und vec_engine.py überein. Alle Unit-Tests sind grün, die alten Einstiegspunkte laufen weiter. Behaupte keine Trainingserfolge, die GPU-Läufe mache ich auf meinem PC.
+
+Fertig bist du, wenn ich nur noch Befehle ausführen muss: Benchmark, Checkpoint-Mittelung, Kontrolllauf, A/B-Test Coach, Hauptlauf. Trage den Stand in Anhang D ein, committe in sinnvollen Schritten und pushe. Fasse am Ende kurz zusammen, was ich starten soll und welche Ergebnisse du von mir brauchst.
+```
+
+**Session 2 (Phase 2), nach den Läufen auf dem PC**
+
+```
+ultracode: Setze Phase 2 aus docs/VERBESSERUNGSPLAN.md um. Meine Ergebnisse aus Phase 1 stehen in Anhang D. Gleiche Regeln wie in Abschnitt 10.
+```
+
+## Anhang D: Verlauf
+
+| Datum | Ergebnis |
+|---|---|
+| 23.12.2026 | Analyse, Plan und Engine-Prototyp. Noch nichts umgesetzt |
