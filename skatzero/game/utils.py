@@ -1,3 +1,5 @@
+import functools
+
 card_suits = ['D', 'H', 'S', 'C']
 card_suit_as_number = {'D': 0 , 'H': 1, 'S': 2, 'C': 3}
 
@@ -150,49 +152,53 @@ def evaluate_grand_card(card):
         return 0.5
     return 0
 
+# Lookup tables, because the dealer evaluates many hands
+card_strength = {trump: {card: evaluate_card(card, trump) for card in init_32_deck()} for trump in card_suits}
+grand_card_strength = {card: evaluate_grand_card(card) for card in init_32_deck()}
 
 def evaluate_hand_strength(cards, gametype = ['D', 'H', 'S', 'C'], is_FH = False, np_random=None, opponent=False):
     rand_l = 0.8 if opponent else 0.9
     rand_u = 1.2 if opponent else 1.1
     if gametype == 'N':
         return {'N': evaluate_null_strength(cards, []) * np_random.uniform(rand_l, rand_u)}
-    elif gametype == 'G':
+    suits = ['J' if c[1] == 'J' else c[0] for c in cards]
+    jacks = suits.count('J')
+    tens = [c for c in cards if c[1] == 'T' and c[0] + 'A' in cards] # High together with the ace
+    if gametype == 'G':
         rand = 0.3 if opponent else 0.2
         strength = 0
         for c in cards:
-            strength += evaluate_grand_card(c)
-            if c[1] == 'T' and c[0] + 'A' in cards:
-                strength += 0.5
-        if sum(card[1] == 'J' for card in cards) < 4 and 'CJ' in cards:
+            strength += grand_card_strength[c]
+        for c in tens:
+            strength += 0.5
+        if jacks < 4 and 'CJ' in cards:
             strength += 0.2
-        if sum(card[1] == 'J' for card in cards) == 2 and is_FH:
+        if jacks == 2 and is_FH:
             strength += 0.2
         if np_random is None:
             return {'G': strength}
         return {'G': strength * np_random.uniform(1 - rand, 1 + rand)}
+    kings = [c for c in cards if c[1] == 'K' and c[0] + 'T' in tens]
     strength = {'D': 0, 'H': 0, 'S': 0, 'C': 0}
-    for suit in gametype:
+    noise = [1] * len(gametype) if np_random is None else np_random.uniform(rand_l, rand_u, len(gametype)).tolist()
+    for suit, factor in zip(gametype, noise):
+        trumps = jacks + suits.count(suit)
+        values = card_strength[suit]
         s = 0
-        for c in cards:
-            s += evaluate_card(c, suit)
-            if c[1] == 'T' and c[0] != suit and c[0] + 'A' in cards:
-                if sum(card[0] == suit or card[1] == 'J' for card in cards) >= 5:
-                    s += 0.4
-                else:
-                    s += 0.1
-            if c[1] == 'K' and c[0] != suit and c[0] + 'A' in cards and c[0] + 'T' in cards:
-                if sum(card[0] == suit or card[1] == 'J' for card in cards) >= 6:
-                    s += 0.2
-        if sum(card[0] == suit or card[1] == 'J' for card in cards) <= 4:
-            s -= sum(card[0] == suit and (card[1] == 'T' or card[1] == 'A') for card in cards) / 2
-        if sum(card[0] == suit or card[1] == 'J' for card in cards) == 5:
-            s -= sum(card[0] == suit and (card[1] == 'T' or card[1] == 'A') for card in cards) / 3
-        if sum(card[0] == suit or card[1] == 'J' for card in cards) == 6:
-            s -= sum(card[0] == suit and (card[1] == 'T' or card[1] == 'A') for card in cards) / 5
-        if np_random is None:
-            strength[suit] = s
-        else:
-            strength[suit] = s * np_random.uniform(rand_l, rand_u)
+        for c in cards: # The order of the additions changes the last digit
+            s += values[c]
+            if c in tens and c[0] != suit:
+                s += 0.4 if trumps >= 5 else 0.1
+            if c in kings and c[0] != suit and trumps >= 6:
+                s += 0.2
+        full_trumps = (suit + 'T' in cards) + (suit + 'A' in cards)
+        if trumps <= 4:
+            s -= full_trumps / 2
+        if trumps == 5:
+            s -= full_trumps / 3
+        if trumps == 6:
+            s -= full_trumps / 5
+        strength[suit] = s * factor
     return strength
 
 def evaluate_d_strength_for_druecken(cards, skat, np_random=None):
@@ -453,49 +459,66 @@ Stufe 1: Das Ass zu viert, etwa 7-8-10-Ass oder 7-9-Bube-Ass
  Stufe 6: Die blanke 9
  Stufe 7: 7-9-König bzw. 7-8-König
  """
-def evaluate_null_strength(cards, skat = []):
-    strength = 0
-    for suit in ['D', 'H', 'S', 'C']:
-        if sum(suit in s for s in cards) == 0:
-            strength += 0
-        elif (sum(suit in s for s in cards) == 4 and suit + '7' in cards and
-        (suit + '8' in cards or suit + '9' in cards) and
-        ((suit + '8' in cards and suit + '9' in cards) or suit + 'J' in cards or suit + 'Q' in cards or suit + 'K' in cards) and
-        suit + 'A' in cards):
-            strength += 1
-        elif sum(suit in s for s in cards) == 1 and suit + '8' in cards:
-            strength += 2
-        elif sum(suit in s for s in cards) == 2 and suit + '7' in cards and suit + 'T' in cards:
-            strength += 3
-        elif sum(suit in s for s in cards) == 2 and suit + '8' in cards and suit + '9' in cards:
-            strength += 4
-        elif sum(suit in s for s in cards) == 3 and suit + '7' in cards and (suit + '8' in cards or suit + '9' in cards) and suit + 'Q' in cards:
-            strength += 4
-        elif sum(suit in s for s in cards) == 2 and suit + '8' in cards and suit + 'T' in cards:
-            strength += 5
-        elif sum(suit in s for s in cards) == 1 and suit + '9' in cards:
-            strength += 6
-        elif sum(suit in s for s in cards) == 3 and suit + '7' in cards and (suit + '8' in cards or suit + '9' in cards) and suit + 'K' in cards:
-            strength += 7
-        else:
-            mod = 20
-            filler = 0
-            current_strength = 0
-            for rank in ['7', '8', '9', 'T', 'J', 'Q', 'K', 'A']:
-                if mod < 6:
-                    break
-                if suit + rank in cards:
-                    strength += current_strength
-                    current_strength = 0
-                    mod *= 0.6
-                    filler += 1
-                else:
-                    if suit + rank in skat:
-                        mod *= 0.8
-                    if filler <= 0:
-                        current_strength += mod
-                    filler -= 1
+@functools.lru_cache(maxsize=None)
+def evaluate_null_suit(cards, skat):
+    """
+    Weaknesses of one suit. cards and skat have one bit for every rank (order of card_ranks).
+    The summands are returned separately, because the order of the additions (rounding) decides between equal hands.
+    """
+    cards = [rank for i, rank in enumerate(card_ranks) if cards >> i & 1]
+    skat = [rank for i, rank in enumerate(card_ranks) if skat >> i & 1]
+    if len(cards) == 0:
+        return ()
+    if (len(cards) == 4 and '7' in cards and
+    ('8' in cards or '9' in cards) and
+    (('8' in cards and '9' in cards) or 'J' in cards or 'Q' in cards or 'K' in cards) and
+    'A' in cards):
+        return (1,)
+    if len(cards) == 1 and '8' in cards:
+        return (2,)
+    if len(cards) == 2 and '7' in cards and 'T' in cards:
+        return (3,)
+    if len(cards) == 2 and '8' in cards and '9' in cards:
+        return (4,)
+    if len(cards) == 3 and '7' in cards and ('8' in cards or '9' in cards) and 'Q' in cards:
+        return (4,)
+    if len(cards) == 2 and '8' in cards and 'T' in cards:
+        return (5,)
+    if len(cards) == 1 and '9' in cards:
+        return (6,)
+    if len(cards) == 3 and '7' in cards and ('8' in cards or '9' in cards) and 'K' in cards:
+        return (7,)
 
+    weaknesses = []
+    mod = 20
+    filler = 0
+    current_strength = 0
+    for rank in ['7', '8', '9', 'T', 'J', 'Q', 'K', 'A']:
+        if mod < 6:
+            break
+        if rank in cards:
+            if current_strength > 0:
+                weaknesses.append(current_strength)
+            current_strength = 0
+            mod *= 0.6
+            filler += 1
+        else:
+            if rank in skat:
+                mod *= 0.8
+            if filler <= 0:
+                current_strength += mod
+            filler -= 1
+    return tuple(weaknesses)
+
+card_bit = {card: 1 << i for i, card in enumerate(init_32_deck())}
+
+def evaluate_null_strength(cards, skat = []):
+    card_bits = sum([card_bit[card] for card in cards])
+    skat_bits = sum([card_bit[card] for card in skat])
+    strength = 0
+    for shift in (0, 8, 16, 24): # Suits
+        for weakness in evaluate_null_suit(card_bits >> shift & 255, skat_bits >> shift & 255):
+            strength += weakness
     return -strength
 
 def can_play_null(cards, np_random, opponent=False):

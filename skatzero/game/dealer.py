@@ -1,3 +1,5 @@
+import itertools
+
 from skatzero.game.utils import calculate_bidding_value, can_play_null, can_play_null_after_skat, can_play_null_ouvert, can_play_null_ouvert_after_skat, can_play_null_ouvert_hand, evaluate_null_strength, init_32_deck, evaluate_hand_strength
 from skatzero.evaluation.utils import swap_colors, swap_bids
 
@@ -198,19 +200,14 @@ class Dealer:
         self.bids[2] = swap_bids(self.bids[2], 'D', suit)
 
     def druecken_null(self, players):
-        hand = []
-
         best_drueck = -10000
         hand = players[0].current_hand[0:10]
-        for c1 in players[0].current_hand:
-            for c2 in players[0].current_hand:
-                if players[0].current_hand.index(c2) <= players[0].current_hand.index(c1):
-                    continue
-                cards = [x for x in players[0].current_hand if x != c1 and x != c2]
-                value = evaluate_null_strength(cards, [c1, c2])
-                if value > best_drueck:
-                    hand = cards
-                    best_drueck = value
+        for c1, c2 in itertools.combinations(players[0].current_hand, 2):
+            cards = [x for x in players[0].current_hand if x != c1 and x != c2]
+            value = evaluate_null_strength(cards, [c1, c2])
+            if value > best_drueck:
+                hand = cards
+                best_drueck = value
         return hand
 
     def set_bids(self, players):
