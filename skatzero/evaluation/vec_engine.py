@@ -1,21 +1,23 @@
 """
-Vectorized engine for suit games (D) and Grand (G): plays many games at once with numpy. Prototype for docs/VERBESSERUNGSPLAN.md.
+Vectorized engine for suit games (D) and Grand (G): plays many games at once with numpy. duel.py uses it to compare two models.
 
-Gives exactly the same legal cards, features and results as SkatEnv (see `check`). Null, bidding and discarding are not included,
-the deals come from the existing dealer. The networks are ONNX files: a folder or a git commit (git:64dd1e3). Needs onnxruntime.
+Gives exactly the same discards, legal cards, features and results as SkatEnv (see `check`). Null and bidding are not included,
+the deals come from the existing dealer. speed and coach use the networks of models/latest.
 
     python -m skatzero.evaluation.vec_engine check D
     python -m skatzero.evaluation.vec_engine speed D
-    python -m skatzero.evaluation.vec_engine duel D models/onnx git:64dd1e3 --deals 2000
     python -m skatzero.evaluation.vec_engine coach D --deals 200
 """
 import argparse
+import io
+import os
+import re
 import subprocess
 import time
 
 import numpy as np
+import torch
 
-from skatzero.env.feature_transformations import convert_card_to_action_id, get_card_encoding
 from skatzero.env.skat import SkatEnv
 from skatzero.game.utils import card_point_value, card_ranks, card_suits
 
@@ -26,7 +28,10 @@ RANK = np.arange(32) % 8
 IS_JACK = RANK == 7
 POINTS = np.array([card_point_value[card[1]] for card in CARDS])
 TRUMP = 4 # Effective suits: 0-3 and trump
-MODEL_FOLDER = 'models/onnx'
+PAIRS = np.array([(i, j) for i in range(12) for j in range(i + 1, 12)]) # All discards of 12 cards
+MODEL_FOLDER = 'models/latest'
+CHECKPOINT_FOLDER = 'models/checkpoints'
+OLD_FEATURES = {551: 530, 310: 310} # Soloplayer networks before September 2024: number of features (D/G and Null), position of the 4 missing ones
 
 
 def one_hot(numbers, size):
@@ -35,16 +40,21 @@ def one_hot(numbers, size):
 def to_mask(cards):
     return np.isin(np.arange(32), [CARD_ID[card] for card in cards])
 
+def encode_cards(rows, cards, encoding):
+    """ Positions of the cards in features and actions. encoding: positions of the suits for every state, rows: state of every card """
+    return np.where(IS_JACK[cards], (3 - SUIT[cards]) * 8 + 7, encoding[rows, SUIT[cards]] * 8 + RANK[cards])
+
 
 class VecGames:
     """
     Many games in the same step of the card play. deals: dict of arrays with the first dimension n:
     hands (n, 3, 32), skat (n, 32), start (n), blind_hand (n), bids (n, 3, 5), bid_jacks (n, 3). Player 0 is the soloplayer.
+    Before the discard the soloplayer has 12 cards and the skat is empty. Hand games (blind_hand) have no discard.
     """
     def __init__(self, gametype, deals):
         self.gametype = gametype
         self.hands = deals['hands'].copy()
-        self.skat = deals['skat']
+        self.skat = deals['skat'].copy()
         self.blind_hand = deals['blind_hand']
         self.bids = deals['bids']
         self.bid_jacks = deals['bid_jacks']
@@ -63,6 +73,20 @@ class VecGames:
         self.skat_points = (self.skat * POINTS).sum(1)
         self.suit = np.where(IS_JACK | ((SUIT == 0) & (gametype == 'D')), TRUMP, SUIT)
         self.strength = np.where(IS_JACK, 100 + SUIT, np.where(self.suit == TRUMP, 50 + RANK, RANK))
+
+    def before_discard(self):
+        """ Indices of the games in which the soloplayer still has to discard """
+        return np.nonzero(self.hands[:, 0].sum(1) == 12)[0]
+
+    def legal_discards(self, idx):
+        """ All 66 pairs of cards (n, 66, 2) """
+        return np.nonzero(self.hands[idx, 0])[1].reshape(-1, 12)[:, PAIRS]
+
+    def discard(self, idx, cards):
+        """ The soloplayer puts two cards (n, 2) into the skat in the games idx """
+        self.hands[idx[:, None], 0, cards] = False
+        self.skat[idx[:, None], cards] = True
+        self.skat_points = (self.skat * POINTS).sum(1)
 
     def legal_cards(self):
         hand = self.hands[self.rows, self.player]
@@ -107,7 +131,7 @@ class VecGames:
         return np.where(level > 0, (level + blind_hand) * base + 50, (level - blind_hand) * 2 * base - 90)
 
     def features(self, idx, player):
-        """ Features of the games idx, in all of them it is the turn of player. Same layout as feature_transformations.py. """
+        """ Features of the games idx, in all of them it is the turn of player (0 for the discard). Same layout as feature_transformations.py. """
         n, step_nr, in_trick = len(idx), self.step_nr, self.step_nr % 3
         is_solo, blind_hand = player == 0, self.blind_hand[idx]
         own = self.hands[idx, player]
@@ -157,7 +181,9 @@ class VecGames:
         if is_solo:
             planes = (own, others, trick1, trick2, self.skat[idx] & ~blind_hand[:, None],
                       missing_cards(1), self.played[idx, 1], missing_cards(2), self.played[idx, 2])
-            rest = (solo_points, opponent_points, np.zeros((n, 4), bool), bid(1), bid(2), jacks(1), jacks(2), blind_hand[:, None]) # Zeros: discard features
+            discard = own.sum(1)[:, None] == 12
+            rest = (solo_points, opponent_points, discard, discard & one_hot(self.player[idx], 3), # The starting player is only a feature of the discard
+                    bid(1), bid(2), jacks(1), jacks(2), blind_hand[:, None])
         else:
             mate = 3 - player
             planes = (own, others, trick1, trick2, missing_cards(0), self.played[idx, 0],
@@ -178,13 +204,22 @@ class VecGames:
         """ Network values (n, 32) of all legal cards, -1e9 for the others """
         obs, history, encoding = self.features(idx, player)
         rows, cards = np.nonzero(legal[idx])
-        positions = np.where(IS_JACK[cards], (3 - SUIT[cards]) * 8 + 7, encoding[rows, SUIT[cards]] * 8 + RANK[cards])
         result = np.full((len(idx), 32), -1e9, np.float32)
-        result[rows, cards] = run_net(nets[player], obs[rows], history[rows], one_hot(positions, 32))
+        result[rows, cards] = get_values(nets[player], obs, history, rows, encode_cards(rows, cards, encoding)[:, None])
         return result
 
+    def discard_best(self, net):
+        """ Best discard according to the network of the soloplayer in all games in which it is missing """
+        idx = self.before_discard()
+        if len(idx):
+            obs, history, encoding = self.features(idx, 0)
+            pairs, rows = self.legal_discards(idx), np.repeat(np.arange(len(idx)), len(PAIRS))
+            values = get_values(net, obs, history, rows, encode_cards(rows[:, None], pairs.reshape(-1, 2), encoding))
+            self.discard(idx, pairs[np.arange(len(idx)), np.argmax(values.reshape(-1, len(PAIRS)), 1)])
+
     def play(self, nets, choose=None):
-        """ Plays all games to the end. choose(values, player, idx) returns the cards, default: best card """
+        """ Discards (if this has not been done yet) and plays all games to the end. choose(values, player, idx) returns the cards, default: best card """
+        self.discard_best(nets[0])
         while self.step_nr < 30:
             legal = self.legal_cards()
             cards = np.argmax(legal, 1)
@@ -197,21 +232,123 @@ class VecGames:
         return self.rewards()
 
 
+def split_source(source):
+    """ <folder>:<version> -> (folder, version). The version is None for model folders, the colon in C:/models doesn't count. """
+    folder, _, version = source.rpartition(':')
+    if not folder or '/' in version or '\\' in version:
+        return source, None
+    return folder, version
+
+def find_checkpoints(name):
+    """ Folder with checkpoints: a path or a name below models/checkpoints """
+    for folder in (name, f'{CHECKPOINT_FOLDER}/{name}'):
+        if os.path.isdir(folder):
+            return folder
+    raise FileNotFoundError(f'Folder {name} not found, neither as a path nor below {CHECKPOINT_FOLDER}')
+
+def get_versions(folder, suffix=''):
+    """ Versions <number><suffix> of a checkpoint folder in ascending order: complete ones and ones without all three positions """
+    files = set(os.listdir(folder))
+    matches = [re.fullmatch(rf'[012]_(\d+){re.escape(suffix)}\.pth', file) for file in files]
+    versions = [f'{number}{suffix}' for number in sorted({int(match[1]) for match in matches if match})]
+    complete = [version for version in versions if all(f'{position}_{version}.pth' in files for position in range(3))]
+    return complete, [version for version in versions if version not in complete]
+
+def resolve_source(source):
+    """ Replaces the versions last and first by the highest and lowest complete one. With suffix: last_ema is the highest version <number>_ema. """
+    folder, version = split_source(source)
+    match = re.fullmatch(r'(last|first)(_.+)?', version or '')
+    if source.startswith('git:') or not match:
+        return source
+    complete, _ = get_versions(find_checkpoints(folder), match[2] or '')
+    if not complete:
+        raise FileNotFoundError(f'No version <number>{match[2] or ""} with all three positions in {find_checkpoints(folder)}')
+    return f'{folder}:{complete[-1 if match[1] == "last" else 0]}'
+
 def load_nets(source, gametype):
-    import onnxruntime # Only needed for the networks
+    """
+    The three networks of a source, on the CPU:
+        models/latest       Folder with <gametype>_<position>.pth. Without .pth files .onnx files are used, they need onnxruntime
+        git:<commit>        models/latest of an older commit
+        <folder>:<version>  Checkpoints <position>_<version>.pth, folder is a path or a name below models/checkpoints.
+                            Versions: 17200, 17200_ema, last, first, last_ema, first_ema
+    """
+    if source.startswith('git:'):
+        files = [f'{MODEL_FOLDER}/{gametype}_{position}.pth' for position in range(3)]
+        return [load_net(io.BytesIO(read_from_git(source[4:], file)), f'{source} {file}') for file in files]
+    folder, version = split_source(resolve_source(source))
+    if version is not None:
+        folder = find_checkpoints(folder)
+        files = [f'{folder}/{position}_{version}.pth' for position in range(3)]
+        complete, _ = get_versions(folder)
+        hint = f'. Complete versions in this folder: {complete[0]} to {complete[-1]}' if complete else ''
+    else:
+        files = [f'{folder}/{gametype}_{position}.pth' for position in range(3)]
+        onnx_files = [f'{folder}/{gametype}_{position}.onnx' for position in range(3)]
+        if not any(os.path.isfile(file) for file in files) and any(os.path.isfile(file) for file in onnx_files):
+            files = onnx_files
+        hint = f'. Checkpoints need a version: {source}:17200 or {source}:last'
+    for file in files:
+        if not os.path.isfile(file):
+            raise FileNotFoundError(f'{file} not found{hint}')
+    return [load_net(file) if file.endswith('.pth') else load_onnx(file) for file in files]
+
+def load_net(file, name=None):
+    """ Network of a .pth file, which contains the complete agent """
+    try:
+        net = torch.load(file, map_location='cpu', weights_only=False).net.eval()
+    except Exception as error: # E.g. a training is saving the file at the moment
+        raise ValueError(f'{name or file} can not be loaded: {error}') from error
+    if not all(np.isfinite(weight.detach().numpy()).all() for weight in net.parameters()): # Would play the first legal card without any error
+        raise ValueError(f'{name or file} is broken: Some weights are not finite numbers')
+    layer = net.fc_layers[0]
+    features = layer.in_features - 160 # Without LSTM (128) and action (32)
+    if features in OLD_FEATURES: # The old network doesn't know the discard features: With the weight 0 it still has the same values
+        new = 128 + OLD_FEATURES[features]
+        weight = layer.weight.detach()
+        layer.weight = torch.nn.Parameter(torch.cat((weight[:, :new], torch.zeros(len(weight), 4), weight[:, new:]), 1))
+        layer.in_features += 4
+    return net
+
+def load_onnx(file):
+    import onnxruntime # Only needed for .onnx files
 
     options = onnxruntime.SessionOptions()
     options.intra_op_num_threads = options.inter_op_num_threads = 1
-    nets = []
-    for player in range(3):
-        name = f'{gametype}_{player}.onnx'
-        model = f'{source}/{name}'
-        if source.startswith('git:'):
-            model = subprocess.run(['git', 'show', f'{source[4:]}:{MODEL_FOLDER}/{name}'], capture_output=True, check=True).stdout
-        nets.append(onnxruntime.InferenceSession(model, options, providers=['CPUExecutionProvider']))
-    return nets
+    return onnxruntime.InferenceSession(file, options, providers=['CPUExecutionProvider'])
+
+def read_from_git(commit, file):
+    result = subprocess.run(['git', 'show', f'{commit}:{file}'], capture_output=True, check=False)
+    if result.returncode != 0:
+        raise FileNotFoundError(f'{file} of commit {commit} not found, maybe "git fetch --unshallow origin" helps: {result.stderr.decode().strip()}')
+    return result.stdout
+
+def knows_discard(net):
+    """ The features of the discard are new since September 2024, most of the networks without them never learned to discard """
+    if isinstance(net, torch.nn.Module):
+        return bool(net.fc_layers[0].weight[:, 128+530:128+534].any())
+    return net.get_inputs()[0].shape[1] == 555
+
+def get_values(net, obs, history, rows, cards, batch_size=1024):
+    """
+    Values of many actions. rows: index of the state (obs, history) for every action, ascending.
+    cards: positions of the played card (actions, 1) or of the two discarded cards (actions, 2)
+    """
+    if not isinstance(net, torch.nn.Module):
+        actions = np.zeros((len(rows), 32), bool)
+        np.put_along_axis(actions, cards, True, 1)
+        return run_net(net, obs[rows], history[rows], actions, batch_size)
+    values = []
+    with torch.no_grad():
+        for i in range(0, len(rows), batch_size):
+            batch = rows[i:i+batch_size]
+            first, last = batch[0], batch[-1] + 1
+            values.append(net.action_values(torch.from_numpy(obs[first:last]).float(), torch.from_numpy(history[first:last]).float(),
+                                            torch.from_numpy(batch - first), *torch.from_numpy(cards[i:i+batch_size]).unbind(1)).numpy())
+    return np.concatenate(values)
 
 def run_net(net, obs, history, actions, batch_size=1024):
+    """ Values of an ONNX network, every action needs its own copy of the state """
     if net.get_inputs()[0].shape[1] == 551: # Models before September 2024 don't have the 4 discard features
         obs = np.delete(obs, slice(530, 534), 1)
     values = [net.run(None, {name: x[i:i+batch_size].astype(np.float32) for name, x in (('obs', obs), ('history', history), ('actions', actions))})[0]
@@ -221,16 +358,42 @@ def run_net(net, obs, history, actions, batch_size=1024):
 def choose_action(net, state):
     """ Index of the best action for a state of SkatEnv """
     actions = np.array(list(state['legal_actions'].values()))
-    if len(actions) == 1:
-        return 0
     n = len(actions)
-    return int(np.argmax(run_net(net, np.repeat(state['obs'][None], n, 0), np.repeat(state['history'][None], n, 0), actions)))
+    if n == 1:
+        return 0
+    cards = np.nonzero(actions)[1].reshape(n, -1)
+    return int(np.argmax(get_values(net, state['obs'][None], state['history'][None], np.zeros(n, int), cards)))
+
+def convert_deal(players, game_round):
+    """ Deal of the existing game classes in the format of VecGames """
+    dealer = game_round.dealer
+    return {'hands': [to_mask(player.current_hand) for player in players], 'skat': to_mask(dealer.skat),
+            'start': game_round.current_player, 'blind_hand': bool(game_round.blind_hand),
+            'bids': [[bid[suit] == 1 for suit in 'DHSCN'] for bid in dealer.bids], 'bid_jacks': dealer.bid_jacks}
+
+def stack_deals(deals):
+    return {key: np.array([deal[key] for deal in deals]) for key in deals[0]}
+
+def deal_cards(gametype, seeds):
+    """ Deals from the training dealer before the discard. Every deal has its own seed, so it doesn't depend on the other deals. """
+    env = SkatEnv(gametype=gametype)
+    deals = []
+    for seed in seeds:
+        env.seed(seed)
+        env.game.init_game()
+        deals.append(convert_deal(env.game.players, env.game.round))
+    return stack_deals(deals)
+
+def choose_discards(gametype, deals, net):
+    """ The same deals after the best discards according to the network of the soloplayer """
+    games = VecGames(gametype, deals)
+    games.discard_best(net)
+    return {**deals, 'hands': games.hands, 'skat': games.skat}
 
 def generate_deals(gametype, n, seed, choose_discard, play=None):
-    """ Deals from the training dealer after discarding. play(env, state, player) can play the game with SkatEnv, its results are returned too. """
+    """ Same deals as deal_cards(gametype, range(seed + 1, ...)), but after discarding with SkatEnv. play(env, state, player) can play the game, its results are returned too. """
     env = SkatEnv(seed=seed, gametype=gametype)
-    deals = {key: [] for key in ('hands', 'skat', 'start', 'blind_hand', 'bids', 'bid_jacks')}
-    results = []
+    deals, results = [], []
     for _ in range(n):
         state, player = env.reset()
         game = env.game
@@ -238,48 +401,65 @@ def generate_deals(gametype, n, seed, choose_discard, play=None):
             game.state = game.get_state(0)
             discard_state = env.extract_state(game.state)
             state = env.extract_state(game.druecken(discard_state['raw_legal_actions'][choose_discard(discard_state)]))
-        dealer = game.round.dealer
-        deals['hands'].append([to_mask(p.current_hand) for p in game.players])
-        deals['skat'].append(to_mask(dealer.skat))
-        deals['start'].append(player)
-        deals['blind_hand'].append(bool(game.round.blind_hand))
-        deals['bids'].append([[bid[suit] == 1 for suit in 'DHSCN'] for bid in dealer.bids])
-        deals['bid_jacks'].append(dealer.bid_jacks)
+        deals.append(convert_deal(game.players, game.round))
         if play is not None:
             results.append(play(env, state, player))
-    return {key: np.array(value) for key, value in deals.items()}, results
+    return stack_deals(deals), results
 
+
+def get_actions(state):
+    """ Legal actions in SkatEnv: {cards: their positions in the encoded action} """
+    actions = [[action] if isinstance(action, str) else action for action in state['raw_legal_actions']] # Discards are lists of two cards
+    return {tuple(sorted(CARD_ID[card] for card in action)): tuple(np.nonzero(encoded)[0]) for action, encoded in zip(actions, state['legal_actions'].values())}
 
 def check(gametype, n, seed):
-    """ Random games: compares player, legal cards, features and result of every step with SkatEnv """
+    """ Random games: compares the deals, every state with its legal actions (also for the discard) and the results with SkatEnv """
     rng = np.random.default_rng(seed)
+    discards = []
+
+    def choose_discard(state):
+        discards.append((state, rng.integers(len(state['legal_actions']))))
+        return discards[-1][1]
 
     def play(env, state, player):
         steps = []
         while not env.is_over():
-            cards = state['raw_legal_actions']
-            card = cards[rng.integers(len(cards))]
-            steps.append((player, to_mask(cards), state['obs'], state['history'], CARD_ID[card]))
-            state, player = env.step(convert_card_to_action_id(card, get_card_encoding(env.game.state)))
+            choice = rng.integers(len(state['legal_actions']))
+            steps.append((player, state, choice))
+            state, player = env.step(list(state['legal_actions'])[choice])
         return steps, env.get_rewards(False)[0]
 
-    deals, results = generate_deals(gametype, n, seed, lambda state: rng.integers(len(state['legal_actions'])), play)
-    games = VecGames(gametype, deals)
-    errors = {'player': 0, 'legal cards': 0, 'features': 0, 'history': 0, 'result': 0}
+    expected, results = generate_deals(gametype, n, seed, choose_discard, play)
+    games = VecGames(gametype, deal_cards(gametype, range(seed + 1, seed + n + 1)))
+    errors = {'deals': 0, 'player': 0, 'legal actions': 0, 'features': 0, 'history': 0, 'result': 0}
+
+    def compare(idx, player, actions, states):
+        obs, history, encoding = games.features(idx, player)
+        for i, state in enumerate(states):
+            errors['features'] += int((obs[i] != state['obs']).any())
+            errors['history'] += int((history[i] != state['history']).any())
+            positions = encode_cards(i, actions[i], encoding)
+            errors['legal actions'] += int(get_actions(state) != {tuple(cards): tuple(sorted(p)) for cards, p in zip(actions[i].tolist(), positions.tolist())})
+
+    def get_cards(state, choice):
+        return [CARD_ID[card] for card in np.atleast_1d(state['raw_legal_actions'][choice])]
+
+    idx = games.before_discard()
+    compare(idx, 0, games.legal_discards(idx), [state for state, _ in discards])
+    games.discard(idx, np.array([get_cards(state, choice) for state, choice in discards]))
+    errors['deals'] = int(((games.hands != expected['hands']).any((1, 2)) | (games.skat != expected['skat']).any(1)).sum())
     for step_nr in range(30):
         steps = [steps[step_nr] for steps, _ in results]
-        players = np.array([step[0] for step in steps])
+        players = np.array([player for player, _, _ in steps])
         errors['player'] += int((players != games.player).sum())
-        errors['legal cards'] += int((games.legal_cards() != np.array([step[1] for step in steps])).any(1).sum())
+        legal = games.legal_cards()
         for player in range(3):
             idx = np.nonzero(players == player)[0]
             if len(idx):
-                obs, history, _ = games.features(idx, player)
-                errors['features'] += int((obs != np.array([steps[i][2] for i in idx])).any(1).sum())
-                errors['history'] += int((history != np.array([steps[i][3] for i in idx])).any((1, 2)).sum())
-        games.step(np.array([step[4] for step in steps]))
+                compare(idx, player, [np.nonzero(legal[i])[0][:, None] for i in idx], [steps[i][1] for i in idx])
+        games.step(np.array([get_cards(state, choice)[0] for _, state, choice in steps]))
     errors['result'] = int((games.rewards() != np.array([reward for _, reward in results])).sum())
-    print(f'{gametype}: {n} games, {n * 30} steps, differences to SkatEnv: {errors}')
+    print(f'{gametype}: {n} games, {n * 30 + len(discards)} states, differences to SkatEnv: {errors}')
     return not any(errors.values())
 
 def speed(gametype, seed):
@@ -315,25 +495,6 @@ def speed(gametype, seed):
             games.step(np.argmax(np.where(legal, rng.random(legal.shape), -1), 1))
         print(f'   {"rules + features" if with_features else "rules only"}: {games.n * 30 / (time.perf_counter() - start) / 1000:.0f}k moves/s')
 
-def duel(gametype, source1, source2, n, seed):
-    """ Score like evaluate.py: result of source1 as soloplayer against source2 minus the other way round, on the same deals. Discards: models/onnx """
-    discard_net = load_nets(MODEL_FOLDER, gametype)[0]
-    nets1, nets2 = load_nets(source1, gametype), load_nets(source2, gametype)
-    score, solo, opponents = [], [], []
-    for start in range(0, n, 500):
-        deals, _ = generate_deals(gametype, min(500, n - start), seed + start, lambda state: choose_action(discard_net, state))
-        first_solo = VecGames(gametype, deals).play([nets1[0], nets2[1], nets2[2]])
-        second_solo = VecGames(gametype, deals).play([nets2[0], nets1[1], nets1[2]])
-        both_second = VecGames(gametype, deals).play(nets2)
-        score.append(first_solo - second_solo)
-        solo.append(first_solo - both_second)
-        opponents.append(both_second - second_solo)
-    texts = []
-    for name, values in (('score', score), ('as soloplayer', solo), ('as opponents', opponents)):
-        values = np.concatenate(values)
-        texts.append(f'{name} {values.mean():+.2f} +- {values.std() / len(values) ** 0.5:.2f}')
-    print(f'{gametype}: {source1} against {source2}, {n} deals (+- is one standard error): ' + ', '.join(texts))
-
 def coach(gametype, n, seed, playouts=24, temperature=3.0):
     """
     Potential of coach-guided learning (DouZero+): how many deals of the training dealer are still open?
@@ -348,7 +509,7 @@ def coach(gametype, n, seed, playouts=24, temperature=3.0):
 
     win_rates = []
     for start in range(0, n, 50):
-        deals, _ = generate_deals(gametype, min(50, n - start), seed + start, lambda state: choose_action(nets[0], state))
+        deals = choose_discards(gametype, deal_cards(gametype, range(seed + start + 1, seed + min(start + 50, n) + 1)), nets[0])
         rewards = VecGames(gametype, {key: np.repeat(value, playouts, 0) for key, value in deals.items()}).play(nets, choose)
         win_rates.append((rewards > 0).reshape(-1, playouts).mean(1))
     p = np.concatenate(win_rates)
@@ -358,9 +519,8 @@ def coach(gametype, n, seed, playouts=24, temperature=3.0):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description='Vectorized engine for suit games and Grand')
-    parser.add_argument('mode', choices=['check', 'speed', 'duel', 'coach'])
+    parser.add_argument('mode', choices=['check', 'speed', 'coach'])
     parser.add_argument('gametype', choices=['D', 'G'])
-    parser.add_argument('models', nargs='*', help='duel: two model folders or git commits (git:<commit>)')
     parser.add_argument('--deals', type=int, default=200)
     parser.add_argument('--seed', type=int, default=42)
     args = parser.parse_args()
@@ -368,9 +528,5 @@ if __name__ == '__main__':
         raise SystemExit(0 if check(args.gametype, args.deals, args.seed) else 1)
     elif args.mode == 'speed':
         speed(args.gametype, args.seed)
-    elif args.mode == 'coach':
-        coach(args.gametype, args.deals, args.seed)
-    elif len(args.models) == 2:
-        duel(args.gametype, *args.models, args.deals, args.seed)
     else:
-        parser.error('duel needs two models')
+        coach(args.gametype, args.deals, args.seed)
