@@ -2,7 +2,11 @@ import unittest
 from unittest.mock import MagicMock
 
 import numpy as np
+from skatzero.game.dealer import Dealer
 from skatzero.game.game import Game
+from skatzero.game.player import Player
+from skatzero.game.round import Round
+from skatzero.game.utils import init_32_deck
 
 class TestGame(unittest.TestCase):
 
@@ -12,8 +16,8 @@ class TestGame(unittest.TestCase):
         self.game.round.soloplayer_id = 0
         self.game.round.solo_points = 75
         self.game.round.opponent_points = 0
-        self.game.blind_hand = False
-        self.game.open_hand = False
+        self.game.round.blind_hand = False
+        self.game.round.open_hand = False
         self.game.black_soloplayer = False
         self.game.black_opponent = False
 
@@ -107,6 +111,30 @@ class TestGame(unittest.TestCase):
         self.assertEqual(self.game.round.opponent_points, 0)
         self.assertEqual(self.game.round.solo_points, 75)
         self.assertEqual(self.game.done, False)
+
+class TestPlayedNullGame(unittest.TestCase):
+
+    def play(self, solo_cards, blind_hand, open_hand):
+        dealer = Dealer(None)
+        dealer.deck = solo_cards + [card for card in init_32_deck() if card not in solo_cards]
+        dealer.starting_player, dealer.blind_hand, dealer.open_hand = 1, blind_hand, open_hand
+        game = Game('N')
+        game.players = [Player(i) for i in range(3)]
+        game.round = Round(None, 'N')
+        game.round.initiate(game.players, dealer)
+
+        state = game.get_state(game.round.current_player)
+        while not game.is_over():
+            state, _ = game.step(state['actions'][0])
+        return game.compute_rewards(is_training=True).tolist()
+
+    def test_rewards(self):
+        lowest = ['D7', 'D8', 'D9', 'H7', 'H8', 'H9', 'S7', 'S8', 'S9', 'C7'] # Never wins a trick
+        highest = ['DA', 'DK', 'DQ', 'HA', 'HK', 'HQ', 'SA', 'SK', 'CA', 'CK'] # Always wins the first trick
+        for blind_hand, open_hand, value in [(False, False, 23), (True, False, 35), (False, True, 46), (True, True, 59)]:
+            win, loss = value + 50, 2 * value + 90
+            self.assertEqual(self.play(lowest, blind_hand, open_hand), [win, -win / 4, -win / 4])
+            self.assertEqual(self.play(highest, blind_hand, open_hand), [-loss, loss / 4, loss / 4])
 
 if __name__ == '__main__':
     unittest.main()
