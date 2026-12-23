@@ -399,6 +399,7 @@ ultracode: Setze Phase 2 aus docs/VERBESSERUNGSPLAN.md um. Meine Ergebnisse aus 
 | Training mit zufälligen Gewichten (Farbe, 2 Mio. Züge, Batch 256) | Verlust des Alleinspielers von 10.400 auf 5.800, Duell gegen den eigenen Start +58,5 ± 2,2 |
 | Weitertrainieren von `models/latest` (Farbe, 3 Mio. Züge) | +1,2 ± 0,5 gegen den Start (15.000 Deals), also nicht schlechter. Für eine Aussage über Fortschritt viel zu kurz |
 | Weitertrainieren von `models/latest` mit Coach (Grand, 5 Mio. Züge) | +0,5 ± 0,8 gegen den Start (12.000 Deals), also nicht schlechter. Der Filter behält am Ende 46 % der Deals |
+| Mit gegen ohne Coach nach je 3 Mio. Zügen (Farbe, 15.000 Deals) | −0,1 ± 0,5, also kein Unterschied. Auch dafür sind die Läufe viel zu kurz, es zeigt nur, dass der Coach nichts beschädigt |
 
 Die Tests laufen mit PyTorch 2.16 und 2.1.2 (Version, mit der die Modelle exportiert wurden) und mit dem Windows-Python unter Wine. Der GPU-Code lief auf einem simulierten CUDA-Gerät, das gemischte Geräte erkennt.
 
