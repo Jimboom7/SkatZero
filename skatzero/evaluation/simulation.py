@@ -126,19 +126,7 @@ def save_evaluation_duel(folder, folder2, model1, model2, num_games, num_actors=
 
     dealers = None
     if dealer_from_log:
-        print("Reading log file...")
-        dealers = []
-        for line in list(open(os.path.join(os.getenv('SKAT_PATH'), 'skatgame-games-07-2024/high_elo_' + gametype +'.txt'), encoding='utf-8')):
-            try:
-                match = SkatMatch(line)
-                if not match.eingepasst and (gametype == match.gameType[0] or (gametype == 'D' and match.gameType[0] in ['H', 'S', 'C'])):
-                    if match.playerElos[0] > 800 and match.playerElos[1] > 800 and match.playerElos[2] > 800:
-                        dealer = set_dealer_data(match, gametype)
-                        dealers.append(dealer)
-                        if len(dealers) > 10000:
-                            break
-            except:
-                pass
+        dealers = read_dealers_from_log(gametype)
         if len(dealers) < num_games:
             num_games = len(dealers)
 
@@ -175,6 +163,25 @@ def save_evaluation_duel(folder, folder2, model1, model2, num_games, num_actors=
         logfile.write(str(folder) + "," + str(number1) + "," + str(number2) + "," + str(num_games) + "," +
                       str(round(rewards[0] - rewards2[0], 2)) + "," + str(round(rewards[0], 2)) + "," + str(round(rewards2[0], 2)) + "," + str(dealer_from_log) + "\n")
     return rewards[0], rewards2[0]
+
+def read_dealers_from_log(gametype):
+    """ Deals of real games on the ISS with three good players, already after the discard. Also used by duel.py """
+    print("Reading log file...")
+    dealers = []
+    with open(os.path.join(os.getenv('SKAT_PATH'), 'skatgame-games-07-2024/high_elo_' + gametype +'.txt'), encoding='utf-8') as logfile:
+        lines = list(logfile)
+    for line in lines:
+        try:
+            match = SkatMatch(line)
+            if not match.eingepasst and (gametype == match.gameType[0] or (gametype == 'D' and match.gameType[0] in ['H', 'S', 'C'])):
+                if match.playerElos[0] > 800 and match.playerElos[1] > 800 and match.playerElos[2] > 800:
+                    dealer = set_dealer_data(match, gametype)
+                    dealers.append(dealer)
+                    if len(dealers) > 10000:
+                        break
+        except:
+            pass
+    return dealers
 
 def set_dealer_data(match, gametype):
     dealer = Dealer(None)
