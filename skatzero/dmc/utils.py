@@ -82,8 +82,11 @@ def create_optimizers(
     return optimizers
 
 def save_checkpoint(state, path, max_tries=60):
-    """ Writes a new file first: If the program is stopped or fails while saving, the old one still exists """
-    torch.save(state, path + '.tmp')
+    """ Writes a new file first: If the program or the computer stops while saving, the old one still exists """
+    with open(path + '.tmp', 'wb') as file:
+        torch.save(state, file)
+        file.flush()
+        os.fsync(file.fileno())
     for i in range(max_tries):
         try:
             os.replace(path + '.tmp', path)

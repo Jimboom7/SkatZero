@@ -89,24 +89,27 @@ def get_arguments(num_games, options):
     return f'--games {num_games}' + ''.join(f' --{option}' for option in options)
 
 def measure_parts(gametype, device, n, seconds):
-    fast, half = get_trainer(gametype, device, n), get_trainer(gametype, device, n, amp=True)
+    fast = get_trainer(gametype, device, n)
     deals = fast.deals.deal(n)
     data, _ = fast.play(deals)
 
-    def play(model):
-        model.play(deals)
+    def play(amp=False):
+        fast.amp = amp
+        fast.play(deals)
         return n * 31
 
     def learn():
         return sum(fast.learn(position, *data[position])[1] for position in range(3)) * fast.batch_size
 
     report(f'Parts with {n} games at once, {sum(len(samples[0]) for samples in data) / n / 31:.0%} of the moves are learned:')
-    for name, function in (('deals', lambda: len(fast.deals.deal(n)['start'])),
-                           ('moves, only rules', lambda: play_random(gametype, deals, False)),
-                           ('moves, rules and features', lambda: play_random(gametype, deals, True)),
-                           ('moves, with networks', lambda: play(fast)),
-                           ('moves, with networks (--amp)', lambda: play(half)),
-                           ('decisions learned', learn)):
+    parts = [('deals', lambda: len(fast.deals.deal(n)['start'])),
+             ('moves, only rules', lambda: play_random(gametype, deals, False)),
+             ('moves, rules and features', lambda: play_random(gametype, deals, True)),
+             ('moves, with networks', play),
+             ('decisions learned', learn)]
+    if device.type == 'cuda': # On the CPU it is not faster and needs PyTorch 2.2
+        parts.append(('moves, with networks (--amp)', lambda: play(True)))
+    for name, function in parts:
         report(f'  {measure(function, device, seconds):>12,.0f} {name} per second')
 
 def measure_training(gametype, device, num_games, seconds, **options):
@@ -116,7 +119,10 @@ def measure_training(gametype, device, num_games, seconds, **options):
         model.train_step()
         return model.frames - before
     try:
-        model = get_trainer(gametype, device, num_games, **options)
+        model = get_trainer(gametype, device, num_games, **options, beta=0.28, beta_frames=0)
+        if model.coach is not None: # A trained coach keeps about 45 % of the deals, so more of them are needed. This one is not trained: random decisions
+            predict = model.coach.predict
+            model.coach.predict = lambda deals: torch.rand_like(predict(deals))
         speed = measure(train, device, seconds)
     except Exception as error: # pylint: disable=broad-except
         report(f'  Not possible: {get_arguments(num_games, options)} ({type(error).__name__}: {str(error).splitlines()[0][:150] if str(error) else ""})')
@@ -136,7 +142,8 @@ def run(gametype, device, games, seconds):
     measure_parts(gametype, device, games[len(games) // 2], seconds)
 
     report('Complete training:')
-    speeds = {(n, amp): measure_training(gametype, device, n, seconds, **({'amp': True} if amp else {})) for amp in (False, True) for n in games}
+    speeds = {(n, amp): measure_training(gametype, device, n, seconds, **({'amp': True} if amp else {}))
+              for amp in ((False, True) if device.type == 'cuda' else (False,)) for n in games}
     n, amp = max(speeds, key=speeds.get)
     speed, options = speeds[n, amp], {'amp': True} if amp else {}
     compiled = measure_training(gametype, device, n, seconds, **options, compile=True)

@@ -8,6 +8,8 @@ import copy
 import csv
 import math
 import os
+import re
+import signal
 import time
 
 import torch
@@ -15,9 +17,9 @@ from torch import nn
 from torch.optim.swa_utils import get_ema_multi_avg_fn
 
 from skatzero.dmc.model import DMCModel
-from skatzero.dmc.utils import create_optimizers
+from skatzero.dmc.utils import create_optimizers, save_checkpoint
 from skatzero.env.skat import SkatEnv
-from skatzero.evaluation.duel import load_nets
+from skatzero.evaluation.vec_engine import load_nets, split_source
 from skatzero.fast.coach import Coach
 from skatzero.fast.deals import DealGenerator
 from skatzero.fast.engine import Games, encode_cards
@@ -55,7 +57,7 @@ class FastTrainer:
         num_games=8192,
         coach=False,
         beta=0.1,
-        beta_frames=200,
+        beta_frames=100,
         decay_frames=0,
         ema=0,
         amp=False,
@@ -72,6 +74,8 @@ class FastTrainer:
         momentum=0,
         epsilon=0.00001
     ):
+        if not 0 <= beta < 0.5:
+            raise ValueError('beta has to be between 0 and 0.5')
         self.gametype = gametype
         self.folder = os.path.join(CHECKPOINTS, name)
         self.num_games = num_games
@@ -106,6 +110,7 @@ class FastTrainer:
         self.warmup = 0
         self.stats = {f'{key}_{p}': 0 for key in ('mean_episode_return', 'loss') for p in range(3)} # Same keys as the old trainer
         self.ema_nets = None
+        self.stop = False # Ctrl+C
         self.load(init, alpha, momentum, epsilon)
         self.end_frames = self.start_frames + frames * MILLION
         self.forward = [torch.compile(net) if compile else net for net in self.nets]
@@ -120,57 +125,74 @@ class FastTrainer:
         """ Continues the run if it exists, otherwise starts a new one from init """
         path = os.path.join(self.folder, 'model.tar')
         is_new = not os.path.isfile(path)
-        if is_new and init is not None:
-            path = next((p for p in (os.path.join(CHECKPOINTS, init, 'model.tar'), os.path.join(init, 'model.tar')) if os.path.isfile(p)), None)
-        state = torch.load(path, map_location='cpu', weights_only=False) if path is not None and os.path.isfile(path) else None
-        if not is_new and 'start_frames' not in state:
-            raise ValueError(f'{self.folder} belongs to the old trainer and is not changed. Use another name and --init {os.path.basename(self.folder)}')
-        if state is not None and state.get('gametype', self.gametype) != self.gametype:
+        if is_new:
+            self.check_new_run(init)
+            path = next((p for p in (os.path.join(CHECKPOINTS, init or '', 'model.tar'), os.path.join(init or '', 'model.tar')) if init and os.path.isfile(p)), None)
+        state = torch.load(path, map_location='cpu', weights_only=False) if path is not None else {}
+        if not is_new:
+            self.check_continued_run(state)
+        if state.get('gametype', self.gametype) != self.gametype:
             raise ValueError(f'{path} contains models for the game type {state["gametype"]}')
-        weights = None
-        if state is not None:
-            weights = state['model_state_dict']
-        elif init is not None:
-            weights = [net.state_dict() for net in load_nets(init, self.gametype)]
 
-        for p, agent in enumerate(self.model.get_agents()):
-            if weights is not None:
-                agent.load_state_dict(weights[p])
+        if state:
+            weights = state['model_state_dict']
+        elif init:
+            weights = [net.state_dict() for net in load_nets(init, self.gametype)]
+        else:
+            weights = [net.state_dict() for net in self.nets] # Random
+        for agent, agent_weights in zip(self.model.get_agents(), weights):
+            agent.load_state_dict(agent_weights)
             agent.net.to(self.device)
         self.optimizers = create_optimizers(3, self.learning_rate, momentum, epsilon, alpha, self.model)
-        if state is not None:
-            for optimizer, optimizer_state in zip(self.optimizers, state['optimizer_state_dict']):
-                optimizer.load_state_dict(optimizer_state)
-            self.frames = self.start_frames = state['frames']
-            self.stats.update(state['stats'])
-        elif init is not None:
-            self.warmup = WARMUP
+        for optimizer, optimizer_state in zip(self.optimizers, state.get('optimizer_state_dict', [])):
+            optimizer.load_state_dict(optimizer_state)
+        self.warmup = state.get('warmup', 0 if state or not init else WARMUP)
+        self.frames = state.get('frames', 0)
+        self.stats.update(state.get('stats', {}))
+        if self.coach is not None:
+            self.coach.start_frames = self.frames # New coach: The filter has to start slowly
+            if state.get('coach') is not None:
+                self.coach.load_state_dict(state['coach'])
         if self.ema:
             self.ema_nets = copy.deepcopy(self.nets)
-        if state is not None:
-            if self.coach is not None and state.get('coach') is not None:
-                self.coach.load_state_dict(state['coach'])
-            elif self.coach is not None:
-                self.coach.start_frames = self.frames # New coach: The filter has to start slowly
-            if self.ema and state.get('ema_state_dict') is not None:
-                for net, net_state in zip(self.ema_nets, state['ema_state_dict']):
-                    net.load_state_dict(net_state)
+            for net, net_weights in zip(self.ema_nets, state.get('ema_state_dict') or []):
+                net.load_state_dict(net_weights)
 
         if is_new:
-            print(f'New run in {self.folder}, start: {path if state is not None else init if init is not None else "random weights"}')
+            self.start_frames = self.frames
+            print(f'New run in {self.folder}, start: {path or init or "random weights"}')
             os.makedirs(self.folder, exist_ok=True)
             self.save()
         else:
-            if self.coach is None and state.get('coach') is not None:
-                raise ValueError(f'The run in {self.folder} uses a coach, so it has to be continued with a coach.')
-            self.start_frames, self.seconds, self.warmup = state['start_frames'], state['seconds'], state['warmup']
+            self.start_frames, self.seconds = state['start_frames'], state['seconds']
             print(f'Continuing the run in {self.folder} at {self.frames / MILLION:.1f} million moves')
 
+    def check_new_run(self, init):
+        if os.path.isdir(self.folder) and any(name.endswith('.pth') for name in os.listdir(self.folder)): # They would be mixed up with the new ones
+            raise ValueError(f'{self.folder} contains checkpoints, but no model.tar. Please use another name or delete the folder')
+        folder = os.path.basename(os.path.normpath(split_source(init)[0])) if init else ''
+        gametype = re.search(r'_([DGN])(_|$)', folder) # The files of the old trainer do not contain the game type
+        if gametype and gametype[1] != self.gametype:
+            raise ValueError(f'{init} belongs to the game type {gametype[1]}, but this is a run for {self.gametype}')
+
+    def check_continued_run(self, state):
+        if 'start_frames' not in state:
+            raise ValueError(f'{self.folder} belongs to the old trainer and is not changed. Use another name and --init {os.path.basename(self.folder)}')
+        for key, option, is_used in (('coach', '--coach', self.coach is not None), ('ema_state_dict', '--ema', self.ema)):
+            if state[key] is not None and not is_used: # Otherwise it would be lost
+                raise ValueError(f'The run in {self.folder} was started with {option}, so it has to be continued with it')
+
+    @torch.no_grad()
     def save(self):
-        state = {
+        if not all(weights.isfinite().all() for net in self.nets for weights in net.parameters()):
+            raise FloatingPointError('The networks contain numbers that are not finite, so they are not saved')
+        optimizer_states = [optimizer.state_dict() for optimizer in self.optimizers]
+        for state in optimizer_states:
+            state['param_groups'][0]['lr'] = self.learning_rate # The old trainer uses the value of the file, so it must not be the one of the warm-up or the end
+        save_checkpoint({
             'gametype': self.gametype,
             'model_state_dict': [net.state_dict() for net in self.nets],
-            'optimizer_state_dict': [optimizer.state_dict() for optimizer in self.optimizers],
+            'optimizer_state_dict': optimizer_states,
             'stats': self.stats,
             'frames': self.frames,
             'start_frames': self.start_frames,
@@ -178,20 +200,17 @@ class FastTrainer:
             'warmup': self.warmup,
             'coach': self.coach.state_dict() if self.coach is not None else None,
             'ema_state_dict': [net.state_dict() for net in self.ema_nets] if self.ema else None,
-        }
-        path = os.path.join(self.folder, 'model.tar')
-        torch.save(state, path + '.tmp') # A crash while saving must not destroy the old file
-        os.replace(path + '.tmp', path)
+        }, os.path.join(self.folder, 'model.tar'))
 
         # Complete agents for evaluation, api and export
         version = self.frames // MILLION
         for suffix, nets in (('', self.nets), ('_ema', self.ema_nets or [])):
             for p, net in enumerate(nets):
                 path = os.path.join(self.folder, f'{p}_{version}{suffix}.pth')
-                if not os.path.isfile(path): # The start must not be overwritten if the run is stopped immediately
+                if version > self.start_frames // MILLION or not os.path.isfile(path): # The start is needed for comparisons, even if the run is stopped immediately
                     agent = copy.copy(self.model.get_agent(p))
                     agent.net = copy.deepcopy(net).cpu()
-                    torch.save(agent, path)
+                    save_checkpoint(agent, path)
 
     # Self-play
 
@@ -232,8 +251,14 @@ class FastTrainer:
             data[0].append(samples)
         for _ in range(30):
             legal = games.legal_cards()
-            cards = legal.int().argmax(1) # Correct for forced cards, these are not learned
+            cards = legal.int().argmax(1) # Correct for forced cards, most of them are not learned
             is_decision = legal.sum(1) > 1
+            # The values of a few forced cards are used outside of the training, so they are learned too: in the first trick of hand games
+            # by the bidding (Bidder.simulate_player_discards) and before the last trick by the api (value of the next state)
+            if games.step_nr < 3:
+                is_decision |= games.blind_hand & (games.player == 0)
+            elif games.step_nr == 27:
+                is_decision |= True
             for position in range(3):
                 idx = (is_decision & (games.player == position)).nonzero()[:, 0]
                 if len(idx) > 0:
@@ -316,40 +341,52 @@ class FastTrainer:
         for key in history[0]:
             row[key] = float(sum(float(stats[key]) for stats in history) / len(history))
         if not all(math.isfinite(value) for value in row.values()):
-            raise RuntimeError(f'The training is not stable anymore, the last checkpoint was not changed: {row}')
+            raise FloatingPointError(f'The training is not stable anymore, the last checkpoint was not changed: {row}')
         for key in self.stats:
             if key in row:
                 self.stats[key] = row[key]
         for p in (1, 2):
             self.stats[f'mean_episode_return_{p}'] = -row['mean_episode_return_0'] / 4
         print(', '.join(f'{key} {value:.4g}' if isinstance(value, float) and key != 'million_moves' else f'{key} {value}' for key, value in row.items()), flush=True)
-        path = os.path.join(self.folder, 'log.csv')
-        is_new = not os.path.isfile(path)
-        with open(path, 'a', encoding='utf-8', newline='') as file:
-            writer = csv.DictWriter(file, fieldnames=list(row))
-            if is_new:
-                writer.writeheader()
-            writer.writerow(row)
+        try:
+            with open(os.path.join(self.folder, 'log.csv'), 'a', encoding='utf-8', newline='') as file:
+                writer = csv.DictWriter(file, fieldnames=list(row))
+                if file.tell() == 0:
+                    writer.writeheader()
+                writer.writerow(row)
+        except OSError as error: # E.g. opened in Excel
+            print(f'log.csv could not be written: {error}')
+
+    def request_stop(self, *_):
+        """ Ctrl+C: The current step is finished first, so everything fits together """
+        self.stop = True
+        signal.signal(signal.SIGINT, signal.default_int_handler) # The second one stops immediately
+        print('Stopping after this step ...', flush=True)
 
     def start(self):
         if self.frames >= self.end_frames:
             print('This run is already finished. Use more frames to continue it.')
             return
+        old_handler = signal.signal(signal.SIGINT, self.request_stop)
         history, last_log, last_frames = [], time.perf_counter(), self.frames
         try:
-            while self.frames < self.end_frames:
+            while self.frames < self.end_frames and not self.stop:
                 before = self.frames
                 history.append(self.train_step())
-                is_checkpoint = self.frames // self.save_interval > before // self.save_interval or self.frames >= self.end_frames
+                is_last = self.frames >= self.end_frames or self.stop
+                is_checkpoint = self.frames // self.save_interval > before // self.save_interval or is_last
                 seconds = time.perf_counter() - last_log
                 if is_checkpoint or seconds > LOG_INTERVAL:
                     self.seconds += seconds
                     self.log(history, (self.frames - last_frames) / seconds)
                     if is_checkpoint:
-                        self.save()
+                        try:
+                            self.save()
+                        except (OSError, RuntimeError) as error: # E.g. the disk is full
+                            if is_last:
+                                raise
+                            print(f'The checkpoint could not be saved, the training goes on: {error}')
                     history, last_log, last_frames = [], time.perf_counter(), self.frames
-        except KeyboardInterrupt:
-            self.save()
-            print('Stopped and saved. The same command continues the run.')
-            return
-        print(f'Finished. Checkpoints: {self.folder}')
+        finally:
+            signal.signal(signal.SIGINT, old_handler)
+        print('Stopped and saved. The same command continues the run.' if self.frames < self.end_frames else f'Finished. Checkpoints: {self.folder}')
