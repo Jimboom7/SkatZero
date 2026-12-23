@@ -19,6 +19,9 @@ def play_random_games(gametype, n, seed):
     for _ in range(n):
         state, player = env.reset()
         dealer = env.game.round.dealer
+        dealer.bid_jacks = rng.integers(5, size=3).tolist() # High values are rare
+        state['raw_obs']['bid_jacks'] = dealer.bid_jacks
+        state = env.extract_state(state['raw_obs'])
         deals['hands'].append([to_mask(p.current_hand) for p in env.game.players])
         deals['skat'].append(to_mask(dealer.skat))
         deals['start'].append(player)
@@ -49,6 +52,7 @@ def play_random_games(gametype, n, seed):
 class TestGames(unittest.TestCase):
     def compare_with_env(self, gametype, n, seed):
         deals, steps, rewards = play_random_games(gametype, n, seed)
+        rng = np.random.default_rng(seed)
         games = Games(gametype, {key: torch.from_numpy(value) for key, value in deals.items()})
 
         def compare(idx, player, steps, discard=False):
@@ -63,6 +67,7 @@ class TestGames(unittest.TestCase):
         discards = (~games.blind_hand).nonzero()[:, 0]
         self.assertLess(0, len(discards))
         self.assertLess(len(discards), n) # Hand games are tested too
+        discards = discards[rng.permutation(len(discards))]
         cards, _ = compare(discards, 0, [steps[i][0] for i in discards], discard=True)
         games.discard(discards, cards)
         self.assertEqual(games.hands.sum((1, 2)).unique().tolist(), [30])
@@ -76,7 +81,9 @@ class TestGames(unittest.TestCase):
             self.assertTrue(np.array_equal(legal.numpy(), vec_games.legal_cards()))
             for player in range(3):
                 idx = (games.player == player).nonzero()[:, 0]
+                idx = idx[rng.permutation(len(idx))] # Every order has to work
                 if len(idx) == 0:
+                    self.assertEqual(games.features(idx, player)[0].shape, (0, 555 if player == 0 else 573))
                     continue
                 _, encoding = compare(idx, player, [current[i] for i in idx])
                 rows, cards = legal[idx].nonzero(as_tuple=True)
@@ -95,10 +102,22 @@ class TestGames(unittest.TestCase):
         self.assertTrue(torch.equal(games.solo_points + (games.skat * games.points).sum(1) + games.opponent_points, torch.full((n,), 120)))
 
     def test_suit_game(self):
-        self.compare_with_env('D', 60, 1)
+        self.compare_with_env('D', 80, 1)
 
     def test_grand(self):
-        self.compare_with_env('G', 60, 2)
+        self.compare_with_env('G', 80, 2)
+
+    def test_deals_are_not_changed(self):
+        deals = {key: torch.from_numpy(value) for key, value in play_random_games('D', 5, 3)[0].items()}
+        before = {key: value.clone() for key, value in deals.items()}
+        games = Games('D', deals)
+        idx = (~games.blind_hand).nonzero()[:, 0]
+        games.discard(idx, games.hands[idx, 0].int().topk(2)[1])
+        for _ in range(30):
+            games.step(games.legal_cards().int().argmax(1))
+        self.assertTrue(all(torch.equal(before[key], deals[key]) for key in deals))
+        deals['blind_hand'].fill_(True) # And the other way round
+        self.assertTrue(torch.equal(games.blind_hand, before['blind_hand']))
 
     def test_all_rewards(self):
         # Random games rarely end with Schwarz or exactly 30, 60 or 90 points
@@ -107,7 +126,8 @@ class TestGames(unittest.TestCase):
         n = len(states)
         for gametype in ('D', 'G'):
             games = Games(gametype, {'hands': torch.zeros((n, 3, 32), dtype=torch.bool), 'skat': torch.zeros((n, 32), dtype=torch.bool),
-                                     'start': torch.zeros(n, dtype=torch.int64), 'blind_hand': blind_hand, 'bids': None, 'bid_jacks': None})
+                                     'start': torch.zeros(n, dtype=torch.int64), 'blind_hand': blind_hand,
+                                     'bids': torch.zeros((n, 3, 5), dtype=torch.bool), 'bid_jacks': torch.zeros((n, 3), dtype=torch.int64)})
             games.solo_points, games.solo_has_trick, games.opponent_has_trick = points, solo_has_trick, opponent_has_trick
             game = Game(gametype)
             game.init_game()

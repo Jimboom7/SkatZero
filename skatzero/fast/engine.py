@@ -24,24 +24,20 @@ def encode_cards(encoding, rows, cards):
 
 class Games:
     """
-    Many games in the same step. deals: dict of tensors before discarding (the soloplayer has 12 cards, except in hand games) or after it:
-    hands (n, 3, 32), skat (n, 32), start (n), blind_hand (n), bids (n, 3, 5), bid_jacks (n, 3)
+    Many games in the same step. deals: dict of tensors before discarding (the soloplayer has 12 cards, except in hand games) or after it,
+    they are not changed: hands (n, 3, 32), skat (n, 32), blind_hand (n) and bids (n, 3, 5) as bool, start (n) and bid_jacks (n, 3) as int64
     """
     def __init__(self, gametype, deals):
         if gametype not in ('D', 'G'):
             raise ValueError('Only suit games (D) and Grand (G)')
         self.gametype = gametype
-        self.hands = deals['hands'].clone()
-        self.skat = deals['skat'].clone()
-        self.start = deals['start']
-        self.blind_hand = deals['blind_hand']
-        self.bids = deals['bids']
-        self.bid_jacks = deals['bid_jacks']
+        self.hands, self.skat, self.start, self.blind_hand, self.bids, self.bid_jacks = (
+            deals[key].clone() for key in ('hands', 'skat', 'start', 'blind_hand', 'bids', 'bid_jacks'))
         self.device = self.hands.device
         n = self.n = len(self.hands)
         self.rows = torch.arange(n, device=self.device)
 
-        self.player = self.start.clone()
+        self.player = self.start
         self.step_nr = 0 # Cards played so far
         self.played = torch.zeros_like(self.hands)
         self.voids = torch.zeros((n, 3, 5), dtype=torch.bool, device=self.device)
@@ -135,7 +131,7 @@ class Games:
         encoding = order.argsort(1) # Position of every suit
 
         def encode(planes): # (n, k, 32)
-            planes = planes.reshape(n, -1, 4, 8)
+            planes = planes.reshape(n, planes.shape[1], 4, 8)
             result = planes.gather(2, order[:, None, :, None].expand(-1, planes.shape[1], -1, 8))
             result[..., JACK] = planes[..., JACK].flip(2) # C, S, H, D
             return result.flatten(2)

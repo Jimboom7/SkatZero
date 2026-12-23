@@ -47,9 +47,15 @@ class DMCNet(nn.Module):
         x = F.linear(torch.cat([lstm_out[:,-1,:], obs], dim=-1), weight[:,:-32], bias)[rows]
         for card in cards:
             x = x + weight[:,-32:].t()[card] # The action is one hot: Its part of the first layer is one column of the weights
-        with torch.autocast(x.device.type, torch.float16, enabled=amp):
+        if amp:
+            with torch.autocast(x.device.type, torch.float16):
+                x = F.relu(x) / 16 # float16 ends at 65504, so calculate with smaller values
+                for layer in self.fc_layers[2:-1:2]:
+                    x = F.relu(F.linear(x, layer.weight, layer.bias / 16))
+            x = x.float() * 16
+        else:
             x = self.fc_layers[1:-1](x)
-        return self.fc_layers[-1](x.float()).flatten()
+        return self.fc_layers[-1](x).flatten()
 
 class DMCNetLSTM(DMCNet):
     """ Compatibility for older models"""
