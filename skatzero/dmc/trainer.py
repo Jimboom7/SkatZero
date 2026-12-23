@@ -221,12 +221,13 @@ class DMCTrainer:
         if self.load_model and os.path.exists(self.checkpointpath):
             checkpoint_states = torch.load(
                     self.checkpointpath,
-                    map_location="cuda:"+str(self.training_device) if self.training_device != "cpu" else "cpu"
+                    map_location="cuda:"+str(self.training_device) if self.training_device != "cpu" else "cpu",
+                    weights_only=False
             )
             checkpoint_states_cpu = None
             if self.actor_device == 'cpu':
                 checkpoint_states_cpu = torch.load(
-                self.checkpointpath, map_location="cpu"
+                self.checkpointpath, map_location="cpu", weights_only=False
             )
             for p in range(self.num_players):
                 if self.training_device != "cpu":

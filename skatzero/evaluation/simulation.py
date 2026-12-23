@@ -18,7 +18,10 @@ from skatzero.game.dealer import Dealer
 
 def load_model(model_path, device='cpu'):
     if os.path.isfile(model_path):  # Torch model
-        agent = torch.load(model_path, map_location=device)
+        agent = torch.load(model_path, map_location=device, weights_only=False) # The file is a complete pickled agent
+        if device == 'cpu': # LSTM weights from the GPU share their memory, PyTorch before 2.2 can't send this to other processes on Linux
+            for parameter in agent.net.parameters():
+                parameter.data = parameter.data.clone()
         agent.eval()
         agent.set_device(device)
     elif model_path == 'random':
@@ -167,6 +170,7 @@ def save_evaluation_duel(folder, folder2, model1, model2, num_games, num_actors=
         print(position, models_opponent[position], reward)
 
     print("Score: " + str(rewards[0] - rewards2[0]))
+    os.makedirs("testresults", exist_ok=True)
     with open("testresults/evaluate_log.csv", "a", encoding='utf-8') as logfile:
         logfile.write(str(folder) + "," + str(number1) + "," + str(number2) + "," + str(num_games) + "," +
                       str(round(rewards[0] - rewards2[0], 2)) + "," + str(round(rewards[0], 2)) + "," + str(round(rewards2[0], 2)) + "," + str(dealer_from_log) + "\n")
