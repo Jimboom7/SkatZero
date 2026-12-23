@@ -36,17 +36,20 @@ class DMCNet(nn.Module):
         values = self.fc_layers(x).flatten()
         return values
 
-    def action_values(self, obs, history, rows, *cards):
+    def action_values(self, obs, history, rows, *cards, amp=False):
         """
         Same values as forward, but every state is only calculated once, no matter how many actions it has.
         rows: index of the state for every action, cards: index (0-31) of its card. Discards have two of them.
+        amp: hidden layers with float16, faster on the GPU and exact enough to choose a card
         """
         lstm_out, (_, _) = self.lstm(history)
         weight, bias = self.fc_layers[0].weight, self.fc_layers[0].bias
         x = F.linear(torch.cat([lstm_out[:,-1,:], obs], dim=-1), weight[:,:-32], bias)[rows]
         for card in cards:
             x = x + weight[:,-32:].t()[card] # The action is one hot: Its part of the first layer is one column of the weights
-        return self.fc_layers[1:](x).flatten()
+        with torch.autocast(x.device.type, torch.float16, enabled=amp):
+            x = self.fc_layers[1:-1](x)
+        return self.fc_layers[-1](x.float()).flatten()
 
 class DMCNetLSTM(DMCNet):
     """ Compatibility for older models"""

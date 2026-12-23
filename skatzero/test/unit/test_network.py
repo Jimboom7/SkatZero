@@ -17,7 +17,10 @@ class TestActionValues(unittest.TestCase):
                 expected = net(obs[rows], history[rows], actions)
                 values = net.action_values(obs, history, rows, *cards[:, :count].unbind(1))
                 self.assertTrue(torch.allclose(values, expected, atol=1e-5))
-                self.assertGreater(expected.std(), 1e-4) # The test would be useless with constant values
+                half = net.action_values(obs, history, rows, *cards[:, :count].unbind(1), amp=True)
+                self.assertEqual(half.dtype, torch.float32)
+                self.assertTrue(torch.allclose(half, expected, atol=1e-3))
+                self.assertGreater(expected.std(), 1e-3) # The test would be useless with constant values
 
 if __name__ == '__main__':
     unittest.main()
