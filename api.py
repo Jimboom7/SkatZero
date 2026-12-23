@@ -239,7 +239,7 @@ def bid(args, accuracy, bid_threshold):
         pickup_average_estimate = bid_value_dict[int(args[5])]
 
         print(pickup_average_estimate)
-        print(hand_bids)
+        print([float(value) for value in hand_bids]) # numpy 2 would print np.float64(...)
 
         if pickup_average_estimate > max(hand_bids):
             print('s')
@@ -277,8 +277,8 @@ def bid(args, accuracy, bid_threshold):
 
         highest_bid = max(max_bid_hand, max_bid)
 
-        print(bid_hand_dict)
-        print(bid_value_dict) # TODO: Remove? Pretty Print?
+        print({int(key): float(value) for key, value in bid_hand_dict.items()})
+        print({int(key): float(value) for key, value in bid_value_dict.items()}) # TODO: Remove? Pretty Print?
 
         print(str(highest_bid))
         return

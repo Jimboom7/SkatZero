@@ -1,3 +1,4 @@
+import os
 import statistics
 
 from skatzero.env.skat import SkatEnv
@@ -67,6 +68,7 @@ def run_testsuite(model, version):
     print("Score for Passed: " + str(c_score / correct))
     print("Correct: " + str(correct) + " + " + str(correct2) + "/" + str(len(testcases)))
 
+    os.makedirs("testresults", exist_ok=True)
     with open("testresults/test_results.csv", "a", encoding='utf-8') as logfile:
         logfile.write(str(model) + "," + str(version) + "," + str(correct) + "," + str(correct2) + "," + str((c_score + w_score) / len(testcases)) + "\n")
         # Plot: https://list2chart.com/csv-to-chart/
@@ -86,7 +88,8 @@ def get_averages(model, version):
         detailed_list.append(results)
         with open("testresults/test_results_avg.csv", "a", encoding='utf-8') as logfile:
             logfile.write(str(model) + "," + str(i) + "," + str(statistics.fmean(moving_average_c)) + "," + str(statistics.fmean(moving_average_d)) + "\n")
-    for i in range(50):
+    os.makedirs("testresults/testcases", exist_ok=True)
+    for i in range(len(detailed_list[0])): # Every game type has a different number of testcases
         res = ""
         for j, x in enumerate(detailed_list):
             res += str((j + 1) * 10) + "," + str(x[i]) + "\n"
