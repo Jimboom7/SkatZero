@@ -4,16 +4,18 @@ import os
 import tempfile
 import unittest
 from contextlib import redirect_stdout
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 import numpy as np
 import torch
 
 from skatzero.dmc.neural_net import DMCNet
+from skatzero.env.skat import SkatEnv
 from skatzero.evaluation import duel, vec_engine
 from skatzero.evaluation.duel import load_nets
 from skatzero.evaluation.eval_env import EvalEnv
-from skatzero.evaluation.simulation import read_dealers_from_log
+from skatzero.evaluation.simulation import load_model, read_dealers_from_log
 from skatzero.evaluation.vec_engine import CARDS, load_net, resolve_source, split_source
 
 def load_agent(position, gametype='D'):
@@ -27,11 +29,15 @@ def save_checkpoint(folder, version, positions=(0, 1, 2), noise=0.0, seed=0, gam
         agent.load_state_dict({name: value + noise * torch.randn_like(value) for name, value in agent.state_dict().items()})
         torch.save(agent, f'{folder}/{position}_{version}.pth')
 
-def forget_discard(agent):
-    """ Soloplayer like before September 2024: without the features 530-533 """
+def get_old_soloplayer(first_missing):
+    """
+    Soloplayer of models/latest with 551 inputs like before 22 September 2024.
+    first_missing: 530 (no discard features, until 19 September) or 526 (117-120 points of the opponents are missing)
+    """
+    agent = load_agent(0)
     layer = agent.net.fc_layers[0]
     weight = layer.weight.detach()
-    layer.weight, layer.in_features = torch.nn.Parameter(torch.cat((weight[:, :658], weight[:, 662:]), 1)), 711
+    layer.weight, layer.in_features = torch.nn.Parameter(torch.cat((weight[:, :128+first_missing], weight[:, 128+first_missing+4:]), 1)), 711
     return agent
 
 def iss_line(rng, soloplayer, game, hand_game=False, elo=1000):
@@ -80,10 +86,13 @@ class TestSources(unittest.TestCase):
                     load_nets(source, 'D')
 
     def test_onnx_only_without_pth(self):
-        with tempfile.TemporaryDirectory() as folder, patch.object(vec_engine, 'load_onnx', lambda file: file):
+        def load_onnx(file):
+            return SimpleNamespace(file=file, get_inputs=lambda: [SimpleNamespace(shape=[None, 555 if file.endswith('_0.onnx') else 573])])
+
+        with tempfile.TemporaryDirectory() as folder, patch.object(vec_engine, 'load_onnx', load_onnx):
             for position in range(3):
                 open(f'{folder}/D_{position}.onnx', 'w', encoding='utf-8').close()
-            self.assertEqual(load_nets(folder, 'D'), [f'{folder}/D_{position}.onnx' for position in range(3)])
+            self.assertEqual([net.file for net in load_nets(folder, 'D')], [f'{folder}/D_{position}.onnx' for position in range(3)])
             for position in range(3):
                 torch.save(load_agent(position), f'{folder}/D_{position}.pth')
             nets = load_nets(folder, 'D')
@@ -91,15 +100,22 @@ class TestSources(unittest.TestCase):
             for net in nets:
                 self.assertTrue(isinstance(net, DMCNet) and not net.training and all(weight.device.type == 'cpu' for weight in net.parameters()))
 
+    def test_wrong_game_type(self):
+        with tempfile.TemporaryDirectory() as folder:
+            save_checkpoint(folder, '10', gametype='N')
+            with self.assertRaisesRegex(ValueError, 'no networks for the game type D'):
+                load_nets(f'{folder}:10', 'D')
+
     def test_old_and_broken_networks(self):
         obs, history, action = torch.rand(3, 555), torch.rand(3, 10, 105), torch.eye(32)[:3]
         with tempfile.TemporaryDirectory() as folder, torch.no_grad():
-            old = forget_discard(load_agent(0))
-            torch.save(old, f'{folder}/old.pth')
-            net = load_net(f'{folder}/old.pth')
-            expected = old.net(torch.cat((obs[:, :530], obs[:, 534:]), 1), history, action)
-            np.testing.assert_allclose(net(obs, history, action), expected, rtol=1e-5)
-            self.assertFalse(vec_engine.knows_discard(net))
+            for missing in (526, 530):
+                old = get_old_soloplayer(missing)
+                torch.save(old, f'{folder}/old.pth')
+                net = load_net(f'{folder}/old.pth')
+                expected = old.net(torch.cat((obs[:, :missing], obs[:, missing+4:]), 1), history, action)
+                np.testing.assert_allclose(net(obs, history, action), expected, rtol=1e-5)
+                self.assertEqual(vec_engine.knows_discard(net), missing == 526)
             self.assertTrue(vec_engine.knows_discard(load_agent(0).net))
             old.net.fc_layers[2].bias[7] = float('nan')
             torch.save(old, f'{folder}/broken.pth')
@@ -136,6 +152,28 @@ class TestDuel(unittest.TestCase):
                 duel.play_chunk('D', range(3), nets_a, nets_b, nets)
                 self.assertEqual([id(net) for net in used], [id(net) for net in expected])
 
+    def test_same_results_as_normal_environment(self):
+        # Two models with their own discards in all roles. No decision in these games is so close that rounding matters.
+        with tempfile.TemporaryDirectory() as folder:
+            for gametype in ['D', 'G']:
+                os.makedirs(f'{folder}/{gametype}')
+                save_checkpoint(f'{folder}/{gametype}', '10', noise=0.05, gametype=gametype)
+                files = [f'models/latest/{gametype}_{{}}.pth', f'{folder}/{gametype}/{{}}_10.pth']
+                agents_a, agents_b = [[load_model(file.format(position)) for position in range(3)] for file in files]
+                expected = []
+                for solo, opponents in [(agents_a, agents_b), (agents_b, agents_a), (agents_b, agents_b)]:
+                    env = SkatEnv(seed=99, gametype=gametype)
+                    env.set_agents([solo[0], opponents[1], opponents[2]])
+                    expected.append([env.run()[1][0] for _ in range(12)])
+                self.assertEqual(len(set(map(tuple, expected))), 3)
+                rewards = duel.duel(gametype, 'models/latest', f'{folder}/{gametype}:10', [range(100, 106), range(106, 112)])
+                self.assertEqual(rewards.T.tolist(), expected)
+
+    def test_failed_process(self):
+        with patch.object(duel, 'work', Mock): # Ends immediately without a result
+            with self.assertRaisesRegex(RuntimeError, 'process of the duel has failed'):
+                duel.play_with_processes('D', ['models/latest'] * 2 + [None], [range(5)], 1, None)
+
     def test_processes_and_result(self):
         # The same result with every number of processes, and the complete output with the csv file
         with tempfile.TemporaryDirectory() as folder, patch.object(duel, 'RESULT_FILE', f'{folder}/results/duels.csv'), patch.object(duel, 'CHUNK_SIZE', 10):
@@ -157,6 +195,13 @@ class TestDuel(unittest.TestCase):
             self.assertEqual([row[name] for name in ('gametype', 'A', 'B', 'deal set', 'deals', 'discards')], ['D', f'{folder}:10', 'models/latest', 'test', '25', 'own'])
             self.assertAlmostEqual(float(row['score']), (results[0][:, 0] - results[0][:, 1]).mean(), 3)
 
+            # A file with other columns gets a new header
+            with open(duel.RESULT_FILE, 'w', encoding='utf-8') as file:
+                file.write('date,score\n2026-01-01,1\n')
+            duel.save_result(duel.summarize(results[0]), 'D', 'a', 'b', 'test', 25, 'own')
+            with open(duel.RESULT_FILE, encoding='utf-8') as file:
+                self.assertEqual([len(line.split(',')) for line in file], [2, 2, len(header), len(header)])
+
     def test_summary(self):
         rewards = np.array([[70, -130, 70], [-130, -130, 70], [70, 70, 70], [70, -130, -130]])
         values = duel.summarize(rewards)
@@ -164,9 +209,12 @@ class TestDuel(unittest.TestCase):
         self.assertAlmostEqual(values['score'][1], 50) # Standard deviation 100, 4 deals
         self.assertAlmostEqual(values['points per game'][0], 100 / 6)
         self.assertEqual([values[name][0] for name in ('wins A', 'wins B')], [0.75, 0.25])
+        values = duel.summarize(np.array([[70, -130, -130], [70, 70, 70]])) # Only the soloplayer is better
+        self.assertEqual([values[name][0] for name in ('score', 'as soloplayer', 'as opponents')], [100, 100, 0])
+        self.assertAlmostEqual(values['points per game'][0], 100 / 3)
         self.assertIn('B is stronger (4.2', duel.get_verdict((-4.2, 1), 'A', 'B'))
         self.assertIn('A is stronger (2.0', duel.get_verdict((2, 1), 'A', 'B'))
-        for value, text in [((1.99, 1), ' (1.9 standard errors)'), ((-1.5, 1), ' (1.5 standard errors)'), ((0, 0), '')]:
+        for value, text in [((1.99, 1), ' (1.9 standard errors)'), ((-1.5, 1), ' (1.5 standard errors)'), ((0, 0), ''), ((50, 0), '')]:
             self.assertEqual(duel.get_verdict(value, 'A', 'B'), 'no clear difference' + text)
 
     def test_iss_log(self):

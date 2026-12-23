@@ -31,7 +31,6 @@ TRUMP = 4 # Effective suits: 0-3 and trump
 PAIRS = np.array([(i, j) for i in range(12) for j in range(i + 1, 12)]) # All discards of 12 cards
 MODEL_FOLDER = 'models/latest'
 CHECKPOINT_FOLDER = 'models/checkpoints'
-OLD_FEATURES = {551: 530, 310: 310} # Soloplayer networks before September 2024: number of features (D/G and Null), position of the 4 missing ones
 
 
 def one_hot(numbers, size):
@@ -275,7 +274,7 @@ def load_nets(source, gametype):
     """
     if source.startswith('git:'):
         files = [f'{MODEL_FOLDER}/{gametype}_{position}.pth' for position in range(3)]
-        return [load_net(io.BytesIO(read_from_git(source[4:], file)), f'{source} {file}') for file in files]
+        return check_nets([load_net(io.BytesIO(read_from_git(source[4:], file)), f'{source} {file}') for file in files], source, gametype)
     folder, version = split_source(resolve_source(source))
     if version is not None:
         folder = find_checkpoints(folder)
@@ -291,7 +290,14 @@ def load_nets(source, gametype):
     for file in files:
         if not os.path.isfile(file):
             raise FileNotFoundError(f'{file} not found{hint}')
-    return [load_net(file) if file.endswith('.pth') else load_onnx(file) for file in files]
+    return check_nets([load_net(file) if file.endswith('.pth') else load_onnx(file) for file in files], source, gametype)
+
+def check_nets(nets, source, gametype):
+    """ The networks of Null have other inputs """
+    features = [net.fc_layers[0].in_features - 160 if isinstance(net, torch.nn.Module) else net.get_inputs()[0].shape[1] for net in nets]
+    if features != ([314, 364, 364] if gametype == 'N' else [555, 573, 573]):
+        raise ValueError(f'{source} contains no networks for the game type {gametype} (numbers of inputs: {features})')
+    return nets
 
 def load_net(file, name=None):
     """ Network of a .pth file, which contains the complete agent """
@@ -302,10 +308,12 @@ def load_net(file, name=None):
     if not all(np.isfinite(weight.detach().numpy()).all() for weight in net.parameters()): # Would play the first legal card without any error
         raise ValueError(f'{name or file} is broken: Some weights are not finite numbers')
     layer = net.fc_layers[0]
-    features = layer.in_features - 160 # Without LSTM (128) and action (32)
-    if features in OLD_FEATURES: # The old network doesn't know the discard features: With the weight 0 it still has the same values
-        new = 128 + OLD_FEATURES[features]
+    if layer.in_features == 551 + 160: # Soloplayer before 22 September 2024: 4 inputs are missing, with the weight 0 the values stay the same
         weight = layer.weight.detach()
+        # Since 19 September the 4 discard features existed, but they replaced 117-120 points of the opponents (inputs 526-529). 119 points are impossible:
+        # In older networks this input was never used and still has a random start value of at most 1 / sqrt(inputs).
+        has_discard = weight[:, 128+528].abs().max() > layer.in_features ** -0.5
+        new = 128 + (526 if has_discard else 530)
         layer.weight = torch.nn.Parameter(torch.cat((weight[:, :new], torch.zeros(len(weight), 4), weight[:, new:]), 1))
         layer.in_features += 4
     return net
@@ -315,7 +323,10 @@ def load_onnx(file):
 
     options = onnxruntime.SessionOptions()
     options.intra_op_num_threads = options.inter_op_num_threads = 1
-    return onnxruntime.InferenceSession(file, options, providers=['CPUExecutionProvider'])
+    net = onnxruntime.InferenceSession(file, options, providers=['CPUExecutionProvider'])
+    if net.get_inputs()[0].shape[1] == 551:
+        raise ValueError(f'{file} is too old, please use the .pth file of this version')
+    return net
 
 def read_from_git(commit, file):
     result = subprocess.run(['git', 'show', f'{commit}:{file}'], capture_output=True, check=False)
@@ -324,10 +335,8 @@ def read_from_git(commit, file):
     return result.stdout
 
 def knows_discard(net):
-    """ The features of the discard are new since September 2024, most of the networks without them never learned to discard """
-    if isinstance(net, torch.nn.Module):
-        return bool(net.fc_layers[0].weight[:, 128+530:128+534].any())
-    return net.get_inputs()[0].shape[1] == 555
+    """ The features of the discard are new since September 19, 2024, older networks never learned to discard """
+    return not isinstance(net, torch.nn.Module) or bool(net.fc_layers[0].weight[:, 128+530:128+534].any())
 
 def get_values(net, obs, history, rows, cards, batch_size=1024):
     """
@@ -349,8 +358,6 @@ def get_values(net, obs, history, rows, cards, batch_size=1024):
 
 def run_net(net, obs, history, actions, batch_size=1024):
     """ Values of an ONNX network, every action needs its own copy of the state """
-    if net.get_inputs()[0].shape[1] == 551: # Models before September 2024 don't have the 4 discard features
-        obs = np.delete(obs, slice(530, 534), 1)
     values = [net.run(None, {name: x[i:i+batch_size].astype(np.float32) for name, x in (('obs', obs), ('history', history), ('actions', actions))})[0]
               for i in range(0, len(obs), batch_size)]
     return np.concatenate(values)

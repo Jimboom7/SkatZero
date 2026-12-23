@@ -30,6 +30,7 @@ from skatzero.evaluation.simulation import read_dealers_from_log
 from skatzero.evaluation.vec_engine import VecGames, choose_discards, convert_deal, deal_cards, knows_discard, load_nets, resolve_source, stack_deals
 from skatzero.game.player import Player
 from skatzero.game.round import Round
+from skatzero.game.utils import init_32_deck
 
 FIRST_SEED = {'development': 10**12, 'test': 2 * 10**12} # So far apart that the two sets never overlap
 CHUNK_SIZE = 500 # Deals played at the same time
@@ -52,7 +53,7 @@ def count_deals(chunks):
 def read_iss_deals(gametype, n):
     if not os.getenv('SKAT_PATH'):
         raise FileNotFoundError('The ISS log needs the environment variable SKAT_PATH, the folder which contains skatgame-games-07-2024')
-    dealers = [dealer for dealer in read_dealers_from_log(gametype) if len(set(dealer.deck)) == 32]
+    dealers = [dealer for dealer in read_dealers_from_log(gametype) if sorted(dealer.deck) == sorted(init_32_deck())] # Without damaged ones
     if not dealers:
         raise ValueError('No games found in the ISS log')
     deals = []
@@ -125,7 +126,7 @@ def duel(gametype, source_a, source_b, chunks, discards=None, processes=1):
     if not discards and isinstance(chunks[0], range):
         for source, nets in zip(sources[:2], models):
             if not knows_discard(nets[0]):
-                print(f'   Note: {source} is from before September 2024, most of these networks never learned to discard and lose a lot with their own discards. '
+                print(f'   Note: {source} is from before September 19, 2024, these networks never learned to discard and lose a lot with their own discards. '
                       'To compare only the card play: --discards models/latest')
     rewards = [None] * len(chunks)
     start = last_output = time.time()
@@ -164,7 +165,7 @@ def get_verdict(value, name_a, name_b):
     """ value: mean and standard error of the score """
     mean, error = value
     text = f' ({int(abs(mean) / error * 10) / 10} standard errors)' if error else '' # Rounded down: 2.0 is really reached
-    if mean == 0 or abs(mean) < 2 * error:
+    if error == 0 or abs(mean) < 2 * error:
         return 'no clear difference' + text
     return f'{name_a if mean > 0 else name_b} is stronger' + text
 
@@ -188,9 +189,12 @@ def save_result(values, gametype, source_a, source_b, deal_set, deals, discards)
         row[name], row[f'{name} error'] = f'{mean:.4f}', f'{error:.4f}'
     try:
         os.makedirs(os.path.dirname(RESULT_FILE), exist_ok=True)
-        with open(RESULT_FILE, 'a', encoding='utf-8', newline='') as file:
+        with open(RESULT_FILE, 'a+', encoding='utf-8', newline='') as file:
+            file.seek(0)
+            has_header = file.readline().strip() == ','.join(row) # Otherwise the file is new or has other columns
             writer = csv.DictWriter(file, row, lineterminator='\n')
-            if file.tell() == 0:
+            file.seek(0, os.SEEK_END)
+            if not has_header:
                 writer.writeheader()
             writer.writerow(row)
         return f'saved in {RESULT_FILE}'

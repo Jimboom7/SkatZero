@@ -62,8 +62,14 @@ def average_model_tar(file, nets, target):
         print(f'   {file} belongs to a different architecture: The average has no model.tar and can not be trained')
         return
     checkpoint['model_state_dict'] = weights
+    if checkpoint.get('ema_state_dict') is not None: # Averaged weights of train_fast.py start again
+        checkpoint['ema_state_dict'] = None
     torch.save(checkpoint, target)
     print(f'   model.tar with optimizer and frames of the original ({checkpoint["frames"] / 1e6:.0f} million frames)')
+
+def read_text(path):
+    with open(path, encoding='utf-8') as file:
+        return file.read()
 
 def save_average(source, count):
     """ Averages the last checkpoints up to source. Returns the new source, None if there are not enough checkpoints """
@@ -73,21 +79,24 @@ def save_average(source, count):
     if versions is None:
         return None
     target = f'{CHECKPOINT_FOLDER}/{os.path.basename(os.path.abspath(folder))}{suffix}_avg{count}'
+    description = f'{os.path.abspath(folder)}\n{" ".join(versions)}\n'
     if os.path.isdir(target): # Never overwrite anything, maybe a training was already continued there
-        if version not in get_versions(target, suffix)[0]:
-            raise ValueError(f'{target} already exists without the version {version}, please rename or delete it')
+        if not os.path.isfile(f'{target}/average.txt') or read_text(f'{target}/average.txt') != description:
+            raise ValueError(f'{target} already exists, but is incomplete or contains other checkpoints (see average.txt). Please rename or delete it')
         print(f'{target} already exists and is used without a new calculation')
         return f'{target}:{version}'
     print(f'{target}: average of {count} checkpoints from {versions[0]} to {versions[-1]}', flush=True)
     files = [[f'{folder}/{position}_{v}.pth' for v in versions] for position in range(3)]
     nets = [average_networks(files[position]) for position in range(3)]
     os.makedirs(target)
-    if os.path.isfile(f'{folder}/model.tar'): # First: With all three positions the folder is complete
+    if os.path.isfile(f'{folder}/model.tar'):
         average_model_tar(f'{folder}/model.tar', nets, f'{target}/model.tar')
     for position in range(3):
         agent = torch.load(files[position][-1], map_location='cpu', weights_only=False)
         agent.net = nets[position].train(agent.net.training)
         torch.save(agent, f'{target}/{position}_{version}.pth')
+    with open(f'{target}/average.txt', 'w', encoding='utf-8') as file: # Last file: the folder is complete
+        file.write(description)
     return f'{target}:{version}'
 
 def print_table(results, gametype, averages, against, deals):
