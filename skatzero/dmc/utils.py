@@ -1,4 +1,6 @@
 import logging
+import os
+import time
 import traceback
 
 import torch
@@ -78,6 +80,18 @@ def create_optimizers(
             alpha=alpha)
         optimizers.append(optimizer)
     return optimizers
+
+def save_checkpoint(state, path, max_tries=60):
+    """ Writes a new file first: If the program is stopped or fails while saving, the old one still exists """
+    torch.save(state, path + '.tmp')
+    for i in range(max_tries):
+        try:
+            os.replace(path + '.tmp', path)
+            return
+        except PermissionError: # Windows: Another program (virus scanner, backup) has the file open
+            if i == max_tries - 1:
+                raise
+            time.sleep(1)
 
 def act(
     i,

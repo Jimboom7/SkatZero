@@ -23,9 +23,9 @@ def export(*args, **kwargs):
         if replace_onnx:
             del sys.modules['onnx']
 
-def convert_onnx(player_id, input_size, gametype, postfix):
+def convert_onnx(player_id, input_size, gametype, postfix, folder='skat_lstm'):
 
-    path = 'models/checkpoints/skat_lstm_' + gametype + '/' + str(player_id) + '_' + postfix + '.pth'
+    path = 'models/checkpoints/' + folder + '_' + gametype + '/' + str(player_id) + '_' + postfix + '.pth'
     model = DMCNet(input_size, 32)
     model.load_state_dict(torch.load(path, map_location='cpu', weights_only=False).state_dict())
 

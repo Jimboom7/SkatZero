@@ -18,6 +18,7 @@ from skatzero.dmc.utils import (
     create_optimizers,
     act,
     log,
+    save_checkpoint,
 )
 
 def compute_loss(logits, targets):
@@ -313,22 +314,23 @@ class DMCTrainer:
                     thread.start()
                     threads.append(thread)
 
-        def checkpoint(frames):
+        def checkpoint(frames, last=False):
             log.info('Saving checkpoint to %s', self.checkpointpath)
             _agents = learner_model.get_agents()
-            torch.save({
+            save_checkpoint({
                 'model_state_dict': [_agent.state_dict() for _agent in _agents],
                 'optimizer_state_dict': [optimizer.state_dict() for optimizer in optimizers],
                 "stats": stats,
                 'frames': frames,
-            }, self.checkpointpath + '.tmp')
-            os.replace(self.checkpointpath + '.tmp', self.checkpointpath) # Ctrl+C while saving can't destroy the last checkpoint
+            }, self.checkpointpath)
 
             # Save the weights for evaluation purpose
             savename = int(frames / 1000000)
             for position in range(self.num_players):
                 model_weights_dir = os.path.expandvars(os.path.expanduser(
                     '%s/%s/%s' % (self.savedir, self.xpid, str(position)+'_'+str(savename)+'.pth')))
+                if last and os.path.exists(model_weights_dir): # Keep the regular checkpoint with the same number
+                    continue
                 torch.save(
                     learner_model.get_agent(position),
                     model_weights_dir
@@ -345,7 +347,10 @@ class DMCTrainer:
 
                 if frames - last_checkpoint_time > self.save_interval * 1000000 and frames < self.total_frames:
                     last_checkpoint_time = frames - (frames % (self.save_interval * 1000000))
-                    checkpoint(frames)
+                    try:
+                        checkpoint(frames)
+                    except Exception: # The training goes on, maybe the next one works
+                        log.exception('The checkpoint could not be saved')
 
                 if os.path.isfile("./done"):
                     self.total_frames = 0 # Also stops the learner threads
@@ -365,6 +370,8 @@ class DMCTrainer:
                     fps_avg,
                     pprint.pformat(stats),
                 )
+            for thread in threads:
+                thread.join()
         except KeyboardInterrupt:
             self.total_frames = 0
             for device in self.device_iterator: # Ctrl+C stops the actors too: Release the learner threads that wait for them
@@ -374,10 +381,7 @@ class DMCTrainer:
             for thread in threads:
                 thread.join()
             return
-        else:
-            for thread in threads:
-                thread.join()
-            log.info('Learning finished after %d frames.', frames)
+        log.info('Learning finished after %d frames.', frames)
 
-        checkpoint(frames)
+        checkpoint(frames, last=True)
         self.plogger.close()
