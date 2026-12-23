@@ -398,13 +398,15 @@ ultracode: Setze Phase 2 aus docs/VERBESSERUNGSPLAN.md um. Meine Ergebnisse aus 
 | Wechsel alter → neuer → alter Trainer mit `model.tar` | funktioniert samt Optimizer |
 | Training mit zufälligen Gewichten (Farbe, 2 Mio. Züge, Batch 256) | Verlust des Alleinspielers von 10.400 auf 5.800, Duell gegen den eigenen Start +58,5 ± 2,2 |
 | Weitertrainieren von `models/latest` (Farbe, 3 Mio. Züge) | +1,2 ± 0,5 gegen den Start (15.000 Deals), also nicht schlechter. Für eine Aussage über Fortschritt viel zu kurz |
+| Weitertrainieren von `models/latest` mit Coach (Grand, 5 Mio. Züge) | +0,5 ± 0,8 gegen den Start (12.000 Deals), also nicht schlechter. Der Filter behält am Ende 46 % der Deals |
 
 Die Tests laufen mit PyTorch 2.16 und 2.1.2 (Version, mit der die Modelle exportiert wurden) und mit dem Windows-Python unter Wine. Der GPU-Code lief auf einem simulierten CUDA-Gerät, das gemischte Geräte erkennt.
 
 **Nicht geprüft:** echte GPU, echtes Windows, Läufe über Stunden, das ISS-Log und die alten Checkpoints des Nutzers. **Eine höhere Spielstärke ist noch nicht gemessen.**
 
-### D.4 Funde der Gegenprüfungen, die man kennen sollte
+### D.4 Funde, die man kennen sollte
 
+- **Absolute Kartenwerte schwanken von Checkpoint zu Checkpoint.** Der mittlere Wert der besten Drückung änderte sich in den CPU-Läufen um bis zu 5 Punkte, mit und ohne Coach. Mit gemittelten Gewichten (`--ema`, gemessen im Grand-Lauf) blieb er innerhalb von 1 Punkt um den Startwert. Das Duell zeigt das nicht, für das Reizen ist es wichtig, weil es mit festen Schwellen arbeitet. Bei gleicher Spielstärke also die gemittelte Version übernehmen.
 - **Alleinspieler-Netze mit 551 Eingaben gibt es in zwei Formaten** (siehe 3.3). Beim Mitteln und in Duellen wird das jetzt erkannt.
 - **Null weitertrainieren:** Wurde Null nach Juni 2025 (`1fe5cab`) trainiert, enthält dieser `model.tar` die ungeteilte Belohnung. Prüfen in der letzten Zeile von `logs.csv`: `mean_episode_return_0 / mean_episode_return_1` muss bei −4 liegen, nicht bei −1.
 - **Der Coach achtet nur auf Sieg oder Niederlage.** In 84–87 % der aussortierten sicheren Siege ist Schneider noch offen. Rechnerisch sind aber auch mit Coach noch 40 % (Farbe) und 55 % (Grand) der gespielten Deals entschieden, und das Duell zählt Schneider mit. Schneidet der Coach im A/B-Test schlecht ab, ist das der erste Verdacht.

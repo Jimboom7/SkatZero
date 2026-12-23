@@ -98,7 +98,7 @@ python duel.py G main_G:last models/latest --test
 ```
 
 - **Ziel:** Score von mindestens +2 gegen `models/latest`. Zwischenstände ohne `--test` messen, die Test-Deals sind nur für diese letzte Messung.
-- Zum Schluss auch die gemittelte Version messen: `python duel.py D main_D:last_ema main_D:last`
+- Zum Schluss auch die gemittelte Version messen: `python duel.py D main_D:last_ema main_D:last`. Ist sie nicht schlechter, diese übernehmen: Ihre Kartenwerte schwanken weniger, das hilft dem Reizen.
 
 ## 6. Ergebnisse zurückgeben
 
