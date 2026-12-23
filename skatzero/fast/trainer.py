@@ -8,7 +8,6 @@ import copy
 import csv
 import math
 import os
-import re
 import signal
 import time
 
@@ -19,7 +18,7 @@ from torch.optim.swa_utils import get_ema_multi_avg_fn
 from skatzero.dmc.model import DMCModel
 from skatzero.dmc.utils import create_optimizers, save_checkpoint
 from skatzero.env.skat import SkatEnv
-from skatzero.evaluation.vec_engine import load_nets, split_source
+from skatzero.evaluation.vec_engine import check_name, load_nets
 from skatzero.fast.coach import Coach
 from skatzero.fast.deals import DealGenerator
 from skatzero.fast.engine import Games, encode_cards
@@ -111,6 +110,7 @@ class FastTrainer:
         self.stats = {f'{key}_{p}': 0 for key in ('mean_episode_return', 'loss') for p in range(3)} # Same keys as the old trainer
         self.ema_nets = None
         self.stop = False # Ctrl+C
+        self.options = {'--init': init, '--coach': coach, '--beta': beta, '--ema': ema, '--lr-decay': decay_frames} # Must not change when continuing
         self.load(init, alpha, momentum, epsilon)
         self.end_frames = self.start_frames + frames * MILLION
         self.forward = [torch.compile(net) if compile else net for net in self.nets]
@@ -164,23 +164,23 @@ class FastTrainer:
             os.makedirs(self.folder, exist_ok=True)
             self.save()
         else:
-            self.start_frames, self.seconds = state['start_frames'], state['seconds']
+            self.options, self.start_frames, self.seconds = state['options'], state['start_frames'], state['seconds']
+            self.save_agents(is_overwriting=False) # Missing if the program was stopped after saving model.tar
             print(f'Continuing the run in {self.folder} at {self.frames / MILLION:.1f} million moves')
 
     def check_new_run(self, init):
         if os.path.isdir(self.folder) and any(name.endswith('.pth') for name in os.listdir(self.folder)): # They would be mixed up with the new ones
             raise ValueError(f'{self.folder} contains checkpoints, but no model.tar. Please use another name or delete the folder')
-        folder = os.path.basename(os.path.normpath(split_source(init)[0])) if init else ''
-        gametype = re.search(r'_([DGN])(_|$)', folder) # The files of the old trainer do not contain the game type
-        if gametype and gametype[1] != self.gametype:
-            raise ValueError(f'{init} belongs to the game type {gametype[1]}, but this is a run for {self.gametype}')
+        if init:
+            check_name(init, self.gametype)
 
     def check_continued_run(self, state):
-        if 'start_frames' not in state:
+        if 'options' not in state:
             raise ValueError(f'{self.folder} belongs to the old trainer and is not changed. Use another name and --init {os.path.basename(self.folder)}')
-        for key, option, is_used in (('coach', '--coach', self.coach is not None), ('ema_state_dict', '--ema', self.ema)):
-            if state[key] is not None and not is_used: # Otherwise it would be lost
-                raise ValueError(f'The run in {self.folder} was started with {option}, so it has to be continued with it')
+        for option, value in state['options'].items():
+            if self.options[option] != value and not (option == '--init' and self.options[option] is None):
+                raise ValueError(f'The run in {self.folder} was started with {option} {value}, not {self.options[option]}. '
+                                 'Please use the same options to continue it, or another name for a new run')
 
     @torch.no_grad()
     def save(self):
@@ -191,6 +191,7 @@ class FastTrainer:
             state['param_groups'][0]['lr'] = self.learning_rate # The old trainer uses the value of the file, so it must not be the one of the warm-up or the end
         save_checkpoint({
             'gametype': self.gametype,
+            'options': self.options,
             'model_state_dict': [net.state_dict() for net in self.nets],
             'optimizer_state_dict': optimizer_states,
             'stats': self.stats,
@@ -201,13 +202,15 @@ class FastTrainer:
             'coach': self.coach.state_dict() if self.coach is not None else None,
             'ema_state_dict': [net.state_dict() for net in self.ema_nets] if self.ema else None,
         }, os.path.join(self.folder, 'model.tar'))
+        self.save_agents(is_overwriting=self.frames // MILLION > self.start_frames // MILLION) # The start is needed for comparisons, even if the run is stopped immediately
 
-        # Complete agents for evaluation, api and export
+    def save_agents(self, is_overwriting):
+        """ Complete agents for evaluation, api and export """
         version = self.frames // MILLION
         for suffix, nets in (('', self.nets), ('_ema', self.ema_nets or [])):
             for p, net in enumerate(nets):
                 path = os.path.join(self.folder, f'{p}_{version}{suffix}.pth')
-                if version > self.start_frames // MILLION or not os.path.isfile(path): # The start is needed for comparisons, even if the run is stopped immediately
+                if is_overwriting or not os.path.isfile(path):
                     agent = copy.copy(self.model.get_agent(p))
                     agent.net = copy.deepcopy(net).cpu()
                     save_checkpoint(agent, path)
@@ -360,17 +363,31 @@ class FastTrainer:
     def request_stop(self, *_):
         """ Ctrl+C: The current step is finished first, so everything fits together """
         self.stop = True
-        signal.signal(signal.SIGINT, signal.default_int_handler) # The second one stops immediately
-        print('Stopping after this step ...', flush=True)
+        signal.signal(signal.SIGINT, signal.default_int_handler)
+        print('Stopping after this step ... (Ctrl+C again stops immediately without saving)', flush=True)
+
+    def save_safely(self, is_last):
+        """ An error while saving must not destroy the progress """
+        while True:
+            try:
+                self.save()
+                return
+            except (OSError, RuntimeError) as error: # E.g. the disk is full
+                if not is_last:
+                    print(f'The checkpoint could not be saved, the training goes on: {error}', flush=True)
+                    return
+                print(f'The last checkpoint could not be saved, trying again every minute (Ctrl+C gives up): {error}', flush=True)
+                signal.signal(signal.SIGINT, signal.default_int_handler)
+                time.sleep(60)
 
     def start(self):
         if self.frames >= self.end_frames:
             print('This run is already finished. Use more frames to continue it.')
             return
         old_handler = signal.signal(signal.SIGINT, self.request_stop)
-        history, last_log, last_frames = [], time.perf_counter(), self.frames
+        history, last_log, last_frames, is_last = [], time.perf_counter(), self.frames, False
         try:
-            while self.frames < self.end_frames and not self.stop:
+            while not is_last:
                 before = self.frames
                 history.append(self.train_step())
                 is_last = self.frames >= self.end_frames or self.stop
@@ -380,12 +397,7 @@ class FastTrainer:
                     self.seconds += seconds
                     self.log(history, (self.frames - last_frames) / seconds)
                     if is_checkpoint:
-                        try:
-                            self.save()
-                        except (OSError, RuntimeError) as error: # E.g. the disk is full
-                            if is_last:
-                                raise
-                            print(f'The checkpoint could not be saved, the training goes on: {error}')
+                        self.save_safely(is_last)
                     history, last_log, last_frames = [], time.perf_counter(), self.frames
         finally:
             signal.signal(signal.SIGINT, old_handler)

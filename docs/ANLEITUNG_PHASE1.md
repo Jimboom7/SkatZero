@@ -12,7 +12,7 @@ Bestehende Ordner werden nur gelesen. Jeder Lauf bekommt einen eigenen Ordner un
 | 4. A/B-Test Coach, 1,5 + 2 Mrd. Züge | GPU | 9,7 Stunden je Spielart |
 | 5. Hauptlauf, 6 Mrd. Züge | GPU | 16,7 Stunden je Spielart |
 
-Bei 50.000 Zügen/s dauert es doppelt, bei 200.000 halb so lang. Das wirkliche Tempo zeigt Schritt 1.
+Bei 50.000 Zügen/s dauert es doppelt, bei 200.000 halb so lang. Das wirkliche Tempo zeigt Schritt 1. Alle Läufe zusammen brauchen rund 15 GB Speicherplatz.
 
 ## 0. Vorbereitung
 
@@ -41,7 +41,7 @@ Prüft zuerst, ob die Engine auf der GPU dieselben Ergebnisse liefert wie auf de
 
 ## 2. Checkpoints mitteln
 
-Glättet das Rauschen der letzten Trainingsschritte, ganz ohne Training. Kann laufen, während die GPU trainiert.
+Glättet das Rauschen der letzten Trainingsschritte, ganz ohne Training. Vor Schritt 3 abschließen, weil davon der Startpunkt abhängt.
 
 ```sh
 python average_checkpoints.py D skat_lstm_D:17200 --last 10 20 50
@@ -62,9 +62,9 @@ python train_fast.py G plain_G --init skat_lstm_G --frames 500 --ema 0.999
 python duel.py G plain_G:last plain_G:first
 ```
 
-**Weiter, wenn** das Duell „no clear difference“ meldet oder die neuere Version stärker ist. Ist der Start klar stärker, bitte stoppen und die Ergebnisse schicken.
+**Weiter, wenn** das Duell „no clear difference“ meldet oder die neuere Version stärker ist. Ist der Start klar stärker, bitte stoppen und die Ergebnisse schicken. Ausnahme: Beginnt der Lauf bei einer Mittelung aus Schritt 2, zum Vergleich `plain_D:last_ema` statt `plain_D:last` verwenden.
 
-Strg+C beendet den Lauf nach dem laufenden Schritt und speichert, derselbe Befehl setzt ihn fort. Der Name eines Laufs muss auf `_D` oder `_G` enden.
+Strg+C beendet den Lauf nach dem laufenden Schritt und speichert. Derselbe Befehl setzt ihn fort, mit mehr `--frames` wird er länger. Andere Optionen lassen sich nachträglich nicht ändern. Der Name eines Laufs muss auf `_D` oder `_G` enden.
 
 ## 4. A/B-Test Coach
 
@@ -81,7 +81,7 @@ python duel.py G coach_G:last plain_G:last --deals 200000
 ```
 
 - **Coach übernehmen, wenn** er mindestens 2 Standardfehler besser ist. Sonst ohne Coach weitermachen.
-- Zum Vergleich nach Zeit: Die Spalte `seconds` in `models/checkpoints/<Lauf>/log.csv` zeigt die Trainingszeit. Braucht der Coach-Lauf mehr als 10 % länger, zusätzlich seinen Stand nach der Trainingszeit von `plain_D` vergleichen, zum Beispiel `coach_D:19000`.
+- Zum Vergleich nach Zeit: Die Spalte `seconds` in `models/checkpoints/<Lauf>/log.csv` zeigt die Trainingszeit. Braucht der Coach-Lauf mehr als 10 % länger, zusätzlich seinen Stand nach der Trainingszeit von `plain_D` vergleichen, zum Beispiel `coach_D:19000`. Widersprechen sich beide Vergleiche, zählt der nach Zeit.
 - Das Duell dauert mit 200.000 Deals rund 6 Minuten und läuft nur auf der CPU.
 - Bringen die gemittelten Gewichte (`--ema`) etwas? `python duel.py D plain_D:last_ema plain_D:last`
 
@@ -138,7 +138,9 @@ Danach startet Phase 2 mit dem zweiten Prompt aus Anhang C des [Verbesserungspla
 | `The engine calculates different results` | Kein Training starten, `testresults/benchmark.txt` schicken |
 | `CUDA out of memory` | `--games` halbieren |
 | `belongs to the old trainer` | Der Name des Laufs ist ein alter Ordner. Einen neuen Namen wählen, den alten Ordner bei `--init` angeben |
-| `was started with --coach` oder `--ema` | Beim Fortsetzen fehlt dieser Schalter. Den ursprünglichen Befehl verwenden |
+| `was started with …, not …` | Beim Fortsetzen wurde eine Option geändert oder vergessen. Den ursprünglichen Befehl verwenden, für andere Optionen einen neuen Namen wählen |
+| `belongs to the game type` | Farbspiel und Grand verwechselt, zum Beispiel `D` mit `--init skat_lstm_G` |
+| `could not be saved` | Speicherplatz schaffen. Das Training läuft weiter, am Ende wird jede Minute neu versucht |
 | `contains checkpoints, but no model.tar` | Reste eines gelöschten Laufs. Ordner löschen oder anderen Namen wählen |
 | `The training is not stable anymore` | Der letzte Checkpoint ist unverändert. `log.csv` schicken |
 | Das Training bremst den PC beim Duell | `duel.py` mit weniger Prozessen starten, zum Beispiel `--processes 6` |

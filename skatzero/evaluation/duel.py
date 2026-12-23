@@ -191,7 +191,7 @@ def save_result(values, gametype, source_a, source_b, deal_set, deals, discards)
         os.makedirs(os.path.dirname(RESULT_FILE), exist_ok=True)
         with open(RESULT_FILE, 'a+', encoding='utf-8', newline='') as file:
             file.seek(0)
-            has_header = file.readline().strip() == ','.join(row) # Otherwise the file is new or has other columns
+            has_header = file.readline().strip().lstrip('\ufeff') == ','.join(row) # Otherwise the file is new or has other columns
             writer = csv.DictWriter(file, row, lineterminator='\n')
             file.seek(0, os.SEEK_END)
             if not has_header:

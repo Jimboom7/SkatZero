@@ -229,9 +229,14 @@ class TestRuns(TrainerTest):
             self.assertGreater(len(a), 0)
             self.assertEqual(a.keys(), b.keys())
             self.assertTrue(all(torch.equal(torch.as_tensor(value), torch.as_tensor(b[i][key])) for i in a for key, value in a[i].items()))
-        for options in ({'coach': True}, {'ema': 0.9}): # Nothing may be forgotten
-            with self.assertRaises(ValueError):
-                self.get_trainer(**options)
+        # Changed or forgotten options would spoil a comparison
+        for change in ({'coach': False}, {'ema': 0}, {'beta': 0.2}, {'decay_frames': 5}, {'init': 'models/other'}):
+            with self.assertRaisesRegex(ValueError, 'Please use the same options'):
+                self.get_trainer(**{**options, **change})
+        again.save() # Without init, but it still belongs to the run
+        self.get_trainer(init=LATEST, **options)
+        with self.assertRaises(ValueError):
+            self.get_trainer(**{**options, 'init': 'models/other'})
 
         # A new run from the folder of this one
         other = self.get_trainer(name='other', init='test', ema=0.9)
@@ -262,9 +267,12 @@ class TestRuns(TrainerTest):
             fast.save()
             self.assertTrue(same_weights(load_model('models/checkpoints/test/0_3.pth').net, fast.nets[0]))
 
+        os.remove('models/checkpoints/test/1_3.pth') # Stopped between model.tar and the other files
+        self.assertTrue(same_weights(load_model('models/checkpoints/test/1_3.pth').net if self.get_trainer() else None, fast.nets[1]))
+
         path = 'models/checkpoints/test/model.tar'
         state = torch.load(path, weights_only=False)
-        for key in ('gametype', 'start_frames', 'seconds', 'warmup', 'coach', 'ema_state_dict'): # File of the old trainer
+        for key in ('gametype', 'options', 'start_frames', 'seconds', 'warmup', 'coach', 'ema_state_dict'): # File of the old trainer
             del state[key]
         torch.save(state, path)
         with self.assertRaisesRegex(ValueError, 'belongs to the old trainer'):
@@ -298,6 +306,13 @@ class TestRuns(TrainerTest):
         self.assertGreater(len(calls), 1)
         self.assertEqual(torch.load('models/checkpoints/test/model.tar', weights_only=False)['frames'], fast.frames)
 
+        # The last checkpoint is tried until it works
+        fast.end_frames, calls[:] = fast.frames + 1, []
+        with patch('skatzero.fast.trainer.time.sleep') as sleep:
+            fast.start()
+        self.assertEqual((len(calls), sleep.call_count), (2, 1))
+        self.assertEqual(torch.load('models/checkpoints/test/model.tar', weights_only=False)['frames'], fast.frames)
+
     def test_unstable_training_is_not_saved(self):
         fast = self.get_trainer()
         with torch.no_grad():
@@ -326,6 +341,13 @@ class TestRuns(TrainerTest):
             fast.start()
         self.assertEqual(signal.getsignal(signal.SIGINT), handler)
 
+    def test_ctrl_c_while_logging(self):
+        fast = self.get_trainer(num_games=8)
+        fast.log = lambda *_: fast.stop or signal.raise_signal(signal.SIGINT) # After the decision that this is not the last step
+        with patch.object(trainer, 'LOG_INTERVAL', 0):
+            fast.start()
+        self.assertEqual(self.get_trainer().frames, fast.frames)
+
     def test_strength_of_coach(self):
         fast = self.get_trainer(coach=True, beta=0.1, beta_frames=100)
         self.assertEqual(fast.get_beta(), 0)
@@ -338,7 +360,8 @@ class TestRuns(TrainerTest):
         plain.frames = 900 * MILLION
         plain.save()
         self.assertEqual(self.get_trainer(name='from_plain', init='plain', **options).get_beta(), 0) # New coach
-        self.assertEqual(self.get_trainer(name='plain', **options).get_beta(), 0)
+        with self.assertRaises(ValueError): # Not for a run without a coach
+            self.get_trainer(name='plain', **options)
 
 
 class TestCoach(TrainerTest):

@@ -105,6 +105,9 @@ class TestSources(unittest.TestCase):
             save_checkpoint(folder, '10', gametype='N')
             with self.assertRaisesRegex(ValueError, 'no networks for the game type D'):
                 load_nets(f'{folder}:10', 'D')
+        for source in ('skat_lstm_G:17200', 'models/checkpoints/plain_G_avg20:last'): # Same architecture, only the name shows the mistake
+            with self.assertRaisesRegex(ValueError, 'belongs to the game type G'):
+                load_nets(source, 'D')
 
     def test_old_and_broken_networks(self):
         obs, history, action = torch.rand(3, 555), torch.rand(3, 10, 105), torch.eye(32)[:3]
@@ -201,6 +204,11 @@ class TestDuel(unittest.TestCase):
             duel.save_result(duel.summarize(results[0]), 'D', 'a', 'b', 'test', 25, 'own')
             with open(duel.RESULT_FILE, encoding='utf-8') as file:
                 self.assertEqual([len(line.split(',')) for line in file], [2, 2, len(header), len(header)])
+            with open(duel.RESULT_FILE, 'w', encoding='utf-8-sig') as file: # Saved by another program
+                file.write(','.join(header) + '\n')
+            duel.save_result(duel.summarize(results[0]), 'D', 'a', 'b', 'test', 25, 'own')
+            with open(duel.RESULT_FILE, encoding='utf-8') as file:
+                self.assertEqual(len(list(file)), 2)
 
     def test_summary(self):
         rewards = np.array([[70, -130, 70], [-130, -130, 70], [70, 70, 70], [70, -130, -130]])

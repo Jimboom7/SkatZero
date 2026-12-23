@@ -238,6 +238,12 @@ def split_source(source):
         return source, None
     return folder, version
 
+def check_name(source, gametype):
+    """ The names of the checkpoint folders contain the game type (skat_lstm_D, skat_lstm_D_avg20). The files don't, so a mistake would not be noticed. """
+    match = re.search(r'_([DGN])(_|$)', os.path.basename(os.path.normpath(split_source(source)[0])))
+    if match and match[1] != gametype:
+        raise ValueError(f'{source} belongs to the game type {match[1]}, not to {gametype}')
+
 def find_checkpoints(name):
     """ Folder with checkpoints: a path or a name below models/checkpoints """
     for folder in (name, f'{CHECKPOINT_FOLDER}/{name}'):
@@ -275,6 +281,7 @@ def load_nets(source, gametype):
     if source.startswith('git:'):
         files = [f'{MODEL_FOLDER}/{gametype}_{position}.pth' for position in range(3)]
         return check_nets([load_net(io.BytesIO(read_from_git(source[4:], file)), f'{source} {file}') for file in files], source, gametype)
+    check_name(source, gametype)
     folder, version = split_source(resolve_source(source))
     if version is not None:
         folder = find_checkpoints(folder)
