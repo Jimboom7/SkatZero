@@ -419,8 +419,52 @@ Noch offen. Die Dateien landen in `docs/ergebnisse` (Schritt 6 der Anleitung), h
 
 | Schritt | D | G |
 |---|---|---|
-| Benchmark (Züge/s, Einstellung) | | |
-| Beste Mittelung (N, Score) | | |
-| Kontrolllauf gegen Start | | |
-| Coach gegen ohne Coach nach 2 Mrd. Zügen | | |
-| Hauptlauf gegen `models/latest` (`--test`) | | |
+| Benchmark (Züge/s, Einstellung) | 302.000, `--games 16384 --amp` (RTX 4070 Ti, 27.12.2026) | |
+| Beste Mittelung (N, Score) | N = 10: +1,55 ± 0,27 (Entwicklungs-Deals), auf Test-Deals nur +0,42 ± 0,27, nicht bestätigt. Start bleibt `skat_lstm_D` | |
+| Kontrolllauf gegen Start | +1,04 ± 0,32, mit `--ema` +1,67 ± 0,31 (je 50.000 Entwicklungs-Deals). 500 Mio. Züge in 33 Minuten mit `--games 8192`. Mit 16384 lief der Grafikspeicher voll, Tempo nur noch 40.000 Züge/s | |
+| Coach gegen ohne Coach nach 2 Mrd. Zügen | **+1,54 ± 0,16**, mit `--ema` +1,43 ± 0,16 (je 200.000 Entwicklungs-Deals). Coach wird übernommen | |
+| Hauptlauf gegen `models/latest` (`--test`) | **+6,37 ± 0,24**, mit `--ema` +6,36 ± 0,24 (je 100.000 Test-Deals, 4 Mrd. Züge) | |
+
+**A/B-Test Coach (D, 28.12.2026).** Beide Läufe mit gleichem Start, 2 Mrd. Zügen und `--games 8192`, Trainingszeit 7.588 s ohne und 7.673 s mit Coach.
+
+| Gegen `models/latest` (je 50.000 Entwicklungs-Deals) | Score | als Alleinspieler | als Gegenspieler |
+|---|---|---|---|
+| `plain_D:19200` | +2,25 ± 0,33 | +0,82 | +1,43 |
+| `plain_D:19200_ema` | +3,11 ± 0,32 | +1,05 | +2,06 |
+| `coach_D:19200` | +3,33 ± 0,33 | +0,63 | +2,70 |
+| `coach_D:19200_ema` | +4,29 ± 0,33 | +1,01 | +3,28 |
+
+- Der Vorsprung des Coachs kommt nur aus dem Gegenspiel (+1,51 ± 0,15), das Alleinspiel ist gleich stark (+0,04 ± 0,14).
+- Verdacht zum Schneider (D.4) bestätigt, aber klein: Mit Coach gewinnt der Alleinspieler seltener mit Schneider (26,6 statt 28,4 %), und die Gegenspieler lassen ihn öfter zu (29,9 statt 28,4 %). Das kostet zusammen 0,24 ± 0,04, die zusätzlichen Siege bringen +1,78 ± 0,50 (20.000 eigene Deals, `_ema`).
+- Kartenwerte bleiben kalibriert: Vorhersage beim Drücken minus Ergebnis im Selbstspiel +0,42 ± 0,52 mit und −0,16 ± 0,52 ohne Coach (`_ema`). Gegenüber `models/latest` liegen die Werte im Mittel um 2,8 (mit) und 1,2 Punkte (ohne) niedriger, das Reizen muss also wie in 8.4 geplant geprüft werden.
+
+**Hauptlauf (D, 28.12.2026).** `main_D` ab `coach_D`, 4 statt 6 Mrd. Züge, die letzten 2 Mrd. mit sinkender Lernrate.
+
+| Duell | Score | als Alleinspieler | als Gegenspieler |
+|---|---|---|---|
+| `main_D:23200` gegen `models/latest` (100.000 Test-Deals) | **+6,37 ± 0,24** | +1,86 ± 0,21 | +4,51 ± 0,22 |
+| `main_D:23200_ema` gegen `models/latest` (100.000 Test-Deals) | +6,36 ± 0,24 | +1,92 ± 0,21 | +4,44 ± 0,22 |
+| `main_D:23200_ema` gegen `main_D:23200` (200.000 Entwicklungs-Deals) | +0,14 ± 0,07 | +0,02 ± 0,05 | +0,12 ± 0,06 |
+| `main_D:23200_ema` gegen `coach_D:19200_ema` (200.000 Entwicklungs-Deals) | +3,06 ± 0,16 | +1,07 ± 0,13 | +2,00 ± 0,14 |
+
+- +6,37 im Duell sind +1,37 ± 0,06 Seeger-Fabian-Punkte pro Spiel, nur Kartenspiel bei Farbspielen, ohne Reizen.
+- Lernkurve gegen `coach_D:19200_ema` (je 60.000 Entwicklungs-Deals, `_ema`): 20200 +1,35 ± 0,27, 21200 +2,12 ± 0,28, 22200 +3,06 ± 0,28, 23200 rund +3,5 ± 0,3 (Zwischenstand des langen Duells). Ob die letzte Milliarde noch etwas brachte, ist damit nicht gesichert.
+- `_ema` ist nicht schlechter, wird also wegen der ruhigeren Kartenwerte (D.4) bevorzugt.
+- Kartenwerte (20.000 eigene Deals): Vorhersage minus Ergebnis +0,02 ± 0,52, bei `models/latest` +1,69 ± 0,52. Die Werte liegen im Mittel 3,7 Punkte unter `models/latest`, das Reizen muss vor der Übernahme geprüft werden (8.4).
+- Schneider ist gegenüber `coach_D` kein Nachteil mehr (−0,01 ± 0,04).
+- Das Ziel von Phase 3 (≥ +6) ist für D mit dem alten Netz schon erreicht. Maßstab für ein neues Netz ist jetzt `main_D:23200_ema`.
+
+**Grafikspeicher (RTX 4070 Ti, Windows).** PyTorch belegt durch wechselnde Datengrößen immer mehr Speicher (16384 Spiele: 10,5 GB, gebraucht werden 2,4). Ist die Karte voll, lagert Windows in den RAM aus und das Tempo fällt von 300.000 auf 40.000 Züge/s oder weniger. `benchmark.py` misst zu kurz, um das zu zeigen.
+
+| Versuch | Ergebnis |
+|---|---|
+| `--games 8192` | Läuft stabil mit rund 265.000 Zügen/s, auch mit Coach. Wird verwendet |
+| `torch.cuda.empty_cache()` nach jedem Schritt | Rund 10 % langsamer, einzelne Einbrüche bei wenig freiem Speicher. Verworfen |
+| `torch.cuda.set_per_process_memory_fraction(0.5)` | Kein nennenswerter Tempoverlust, auch mit 16384 Spielen und 3 GB Fremdbelegung stabil (307.000 Züge/s, nur 40 Schritte). Nicht eingebaut |
+
+**Tempo bei Abwesenheit (Windows 11, 28.12.2026).** Der Hauptlauf fiel zweimal von rund 260.000 auf 175.000 Züge/s, solange niemand am PC war, und wurde danach wieder schnell. Wahrscheinliche Ursache: Windows drosselt Programme ohne sichtbares Fenster.
+
+| Versuch | Ergebnis |
+|---|---|
+| Energieplan „Höchstleistung“ | Keine Wirkung, Tempo fiel trotzdem auf 175.000 Züge/s |
+| Drosselung für den Prozess abschalten (`SetProcessInformation`, `ProcessPowerThrottling`) | Danach 85 Minuten durchgehend rund 265.000 Züge/s. In `train_fast.py` eingebaut |
