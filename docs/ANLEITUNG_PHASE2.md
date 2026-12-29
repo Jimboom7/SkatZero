@@ -9,11 +9,11 @@ Alle Befehle im Hauptordner des Repos ausführen. `D` ist das Farbspiel, der Gra
 | Schritt | Rechnet auf | Dauer (geschätzt) | Frage |
 |---|---|---|---|
 | 1. Kurztest | GPU | 10 Minuten | Läuft alles, und wie schnell? |
-| 2. Auswahl | GPU, danach CPU | 4–6 Stunden | Welcher Aufbau lernt am besten? |
-| 3. Übertragung | GPU | 5–8 Stunden | Der Gewinner lernt lange |
+| 2. Auswahl | GPU, danach CPU | 4–6 Stunden, 1. Nacht | Welcher Aufbau lernt am besten? |
+| 3. Übertragung | GPU | 5–8 Stunden, 2. Nacht | Der Gewinner lernt zehnmal so lange |
 | 4. Abnahme | CPU | 10 Minuten | Wie nah ist er am Lehrer? |
-| 5. Erweitertes altes Netz | GPU | 8–12 Stunden | Zweiter Weg mit wenig Risiko |
-| 6. Grand | GPU | 2 Nächte | Dasselbe für den Grand |
+| 5. Erweitertes altes Netz | GPU | 8–10 Stunden, 3. Nacht | Zweiter Weg mit wenig Risiko |
+| 6. Grand | GPU | 12–16 Stunden, 4. und 5. Nacht | Dasselbe für den Grand |
 
 Die Zeiten sind aus dem Tempo von Phase 1 hochgerechnet, nicht gemessen. Das wirkliche Tempo zeigt Schritt 1, danach steht in jeder Ausgabe die Restzeit.
 
@@ -34,7 +34,7 @@ python distill.py D kurztest_D --teacher main_D:23200_ema --nets v0 v1 v2 v3 v4 
 
 Sechs Netze lernen gleichzeitig aus denselben Partien. Jede Minute erscheint eine Zeile pro Netz.
 
-- **Weiter, wenn** der Lauf ohne Fehler endet und `lost points` bei allen Netzen von Ausgabe zu Ausgabe sinkt.
+- **Weiter, wenn** der Lauf ohne Fehler endet und `lost points` bei allen Netzen deutlich gesunken ist.
 - Rechts steht für jedes Netz die Lernzeit für 1 Mio. Entscheidungen (`s per million`).
 
 ## 2. Auswahl
@@ -44,6 +44,8 @@ Sechs Netze lernen gleichzeitig aus denselben Partien. Jede Minute erscheint ein
 ```sh
 python distill.py D auswahl_D --teacher main_D:23200_ema --nets v0 v1 v2 v3 v4 v4-1024x6 v4-value v4-steps v4+winner v4+points v4+highest v4+sums v4+level v4+suits --decisions 200; python compare_nets.py D auswahl_D --base v4 --deals 200000
 ```
+
+Zeigt die Restzeit nach einigen Minuten mehr als 8 Stunden, mit Strg+C beenden und denselben Befehl mit `--decisions 100` fortsetzen.
 
 | Name | Bedeutung |
 |---|---|
@@ -60,9 +62,11 @@ python distill.py D auswahl_D --teacher main_D:23200_ema --nets v0 v1 v2 v3 v4 v
 
 Die Tabelle am Ende zeigt in der Spalte `compared to v4` den Abstand zum Grundnetz `v4`. **So wählst du aus:**
 
-1. **Aufbau:** `v4` bleibt, außer `v1`, `v2` oder `v3` ist um mindestens 2 Standardfehler besser. Dann diesen nehmen.
-2. **Varianten:** Jede Variante übernehmen, die mindestens 2 Standardfehler besser ist als `v4`. Die Zusätze lassen sich kombinieren, zum Beispiel `v4-1024x6-steps+winner+sums`.
-3. **Größe:** Für den langen Lauf `-1024x6` verwenden, wenn es besser ist als `v4`.
+1. **Aufbau:** Bei `v4` bleiben, außer `v1`, `v2` oder `v3` ist mindestens 2 Standardfehler besser (`+0.60 +- 0.20` wären 3). `v0` zeigt nur, was der neue Aufbau gegenüber dem alten bringt.
+2. **Varianten:** Jede übernehmen, die mindestens 2 Standardfehler besser ist als `v4`. Alle lassen sich kombinieren, zum Beispiel `v4-1024x6-steps+winner+sums`.
+3. **Größe:** Ebenso mit `-1024x6`.
+
+In den kleinen Cloud-Läufen lagen `v4` und `v1` vorn, das größere Netz war etwas besser, die zusätzlichen Eingaben und das Drücken in zwei Schritten brachten nichts Messbares (D.7 im [Verbesserungsplan](VERBESSERUNGSPLAN.md)). Mit 100-mal so vielen Daten kann das anders aussehen.
 
 Die Tabelle liegt auch in `testresults/auswahl_D.csv`. Bist du unsicher, schick sie mir.
 
@@ -71,7 +75,7 @@ Die Tabelle liegt auch in `testresults/auswahl_D.csv`. Bist du unsicher, schick 
 Der Gewinner lernt zehnmal so lange. In der zweiten Hälfte spielt er die Hälfte der Positionen selbst, damit er auch Lagen lernt, in die nur er gerät.
 
 ```sh
-python distill.py D netz_D --teacher main_D:23200_ema --nets v4-1024x6+winner+sums+suits --decisions 2000 --student-games 0.5
+python distill.py D netz_D --teacher main_D:23200_ema --nets v4-1024x6 --decisions 2000 --student-games 0.5
 ```
 
 Den Namen hinter `--nets` durch den Gewinner aus Schritt 2 ersetzen. Strg+C beendet den Lauf und speichert, derselbe Befehl setzt ihn fort.
@@ -85,7 +89,7 @@ python duel.py D netz_D:last main_D:23200_ema --deals 200000
 | Score | Bedeutung |
 |---|---|
 | ab −0,5 | Ziel erreicht |
-| −0,5 bis −3 | Reicht für Phase 3, den Rest holt das Netz beim Selbstspiel auf |
+| −0,5 bis −3 | Reicht als Start für Phase 3, dort soll das Netz den Rest im Selbstspiel aufholen |
 | schlechter als −3 | Länger lernen lassen: derselbe Befehl aus Schritt 3 mit `--decisions 4000`. Die Lernrate steigt dabei zuerst wieder an, das ist gewollt |
 
 ## 5. Erweitertes altes Netz
@@ -114,7 +118,7 @@ python duel.py G main_G:last_ema models/latest --test
 Danach die Übertragung mit demselben Netz wie beim Farbspiel. Eine eigene Auswahl ist nicht nötig:
 
 ```sh
-python distill.py G netz_G --teacher main_G:last_ema --nets v4-1024x6+winner+sums+suits --decisions 2000 --student-games 0.5
+python distill.py G netz_G --teacher main_G:last_ema --nets v4-1024x6 --decisions 2000 --student-games 0.5
 python duel.py G netz_G:last main_G:last_ema --deals 200000
 ```
 
