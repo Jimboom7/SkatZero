@@ -10,9 +10,9 @@ Alle Befehle im Hauptordner des Repos ausführen. `D` ist das Farbspiel, der Gra
 |---|---|---|---|
 | 1. Kurztest | GPU | 10 Minuten | Läuft alles, und wie schnell? |
 | 2. Auswahl | GPU, danach CPU | 4–6 Stunden, 1. Nacht | Welcher Aufbau lernt am besten? |
-| 3. Übertragung | GPU | 5–8 Stunden, 2. Nacht | Der Gewinner lernt zehnmal so lange |
-| 4. Abnahme | CPU | 10 Minuten | Wie nah ist er am Lehrer? |
-| 5. Erweitertes altes Netz | GPU | 8–10 Stunden, 3. Nacht | Zweiter Weg mit wenig Risiko |
+| 3. Altes Netz weitertrainieren | GPU, danach CPU | 8–10 Stunden, 2. Nacht | Hilft ein größeres Netz, und gibt es einen stärkeren Lehrer? |
+| 4. Übertragung | GPU | 5–8 Stunden, 3. Nacht | Der Gewinner aus Schritt 2 lernt zehnmal so lange |
+| 5. Abnahme | CPU | 10 Minuten | Wie nah ist er am Lehrer? |
 | 6. Grand | GPU | 12–16 Stunden, 4. und 5. Nacht | Dasselbe für den Grand |
 
 Die Zeiten sind aus dem Tempo von Phase 1 hochgerechnet, nicht gemessen. Das wirkliche Tempo zeigt Schritt 1, danach steht in jeder Ausgabe die Restzeit.
@@ -70,17 +70,34 @@ In den kleinen Cloud-Läufen lagen `v4` und `v1` vorn, das größere Netz war et
 
 Die Tabelle liegt auch in `testresults/auswahl_D.csv`. Bist du unsicher, schick sie mir.
 
-## 3. Übertragung
+## 3. Altes Netz weitertrainieren und erweitern
 
-Der Gewinner lernt zehnmal so lange. In der zweiten Hälfte spielt er die Hälfte der Positionen selbst, damit er auch Lagen lernt, in die nur er gerät.
+Zwei Läufe ab `main_D`, einmal unverändert und einmal größer. `--grow` baut zusätzliche Residual-Blöcke ein, die am Anfang nichts bewirken. Das größere Netz startet also genau so stark wie `main_D`.
+
+```sh
+python train_fast.py D weiter_D --init main_D --frames 2000 --lr-decay 1000 --ema 0.999 --coach --amp
+python train_fast.py D gross_D --init main_D --frames 2000 --lr-decay 1000 --ema 0.999 --coach --amp --grow 1024x4
+python duel.py D gross_D:last_ema weiter_D:last_ema --deals 200000
+python duel.py D gross_D:last_ema main_D:23200_ema --deals 200000
+python duel.py D weiter_D:last_ema main_D:23200_ema --deals 200000
+```
+
+- **Das größere Netz lohnt sich, wenn** es im ersten Duell mindestens 2 Standardfehler besser ist. Dann ist es auch ein Kandidat für Phase 3, mit wenig Risiko.
+- **Neuer Lehrer** für Schritt 4 wird das stärkere der beiden, wenn es mindestens 2 Standardfehler besser ist als `main_D`. Sonst bleibt es `main_D:23200_ema`.
+
+## 4. Übertragung
+
+Der Gewinner aus Schritt 2 lernt zehnmal so lange vom stärksten Modell. In der zweiten Hälfte spielt er die Hälfte der Positionen selbst, damit er auch Lagen lernt, in die nur er gerät.
 
 ```sh
 python distill.py D netz_D --teacher main_D:23200_ema --nets v4-1024x6 --decisions 2000 --student-games 0.5
 ```
 
-Den Namen hinter `--nets` durch den Gewinner aus Schritt 2 ersetzen. Strg+C beendet den Lauf und speichert, derselbe Befehl setzt ihn fort.
+`--teacher` und `--nets` an die Ergebnisse aus Schritt 2 und 3 anpassen, zum Beispiel `--teacher gross_D:last_ema`. Strg+C beendet den Lauf und speichert, derselbe Befehl setzt ihn fort.
 
-## 4. Abnahme
+## 5. Abnahme
+
+Duell gegen den Lehrer aus Schritt 4:
 
 ```sh
 python duel.py D netz_D:last main_D:23200_ema --deals 200000
@@ -90,32 +107,18 @@ python duel.py D netz_D:last main_D:23200_ema --deals 200000
 |---|---|
 | ab −0,5 | Ziel erreicht |
 | −0,5 bis −3 | Reicht als Start für Phase 3, dort soll das Netz den Rest im Selbstspiel aufholen |
-| schlechter als −3 | Länger lernen lassen: derselbe Befehl aus Schritt 3 mit `--decisions 4000`. Die Lernrate steigt dabei zuerst wieder an, das ist gewollt |
-
-## 5. Erweitertes altes Netz
-
-Zweiter Weg zum selben Ziel: `--grow` baut in das alte Netz zusätzliche Residual-Blöcke ein, die am Anfang nichts bewirken. Es startet also genau so stark wie `main_D` und trainiert wie in Phase 1 weiter. Zum Vergleich läuft das unveränderte Netz gleich lang weiter.
-
-```sh
-python train_fast.py D weiter_D --init main_D --frames 2000 --lr-decay 1000 --ema 0.999 --coach --amp
-python train_fast.py D gross_D --init main_D --frames 2000 --lr-decay 1000 --ema 0.999 --coach --amp --grow 1024x4
-python duel.py D gross_D:last_ema weiter_D:last_ema --deals 200000
-python duel.py D weiter_D:last_ema main_D:23200_ema --deals 200000
-```
-
-- **Das größere Netz lohnt sich, wenn** es im ersten Duell mindestens 2 Standardfehler besser ist.
-- Direkt nach dem Start kann es kurz schwächer werden, weil die neuen Blöcke erst lernen müssen.
+| schlechter als −3 | Länger lernen lassen: derselbe Befehl aus Schritt 4 mit `--decisions 4000`. Die Lernrate steigt dabei zuerst wieder an, das ist gewollt |
 
 ## 6. Grand
 
-Für den Grand fehlt noch Phase 1. Der Coach hat sich beim Farbspiel bewährt, deshalb reicht hier der Hauptlauf:
+Für den Grand fehlt noch Phase 1. Der Coach hat sich beim Farbspiel bewährt, deshalb reicht hier der Hauptlauf. Hat sich in Schritt 3 das größere Netz gelohnt, zusätzlich `--grow 1024x4` anhängen, der Lauf dauert dann 2- bis 3-mal so lange.
 
 ```sh
 python train_fast.py G main_G --init skat_lstm_G --frames 6000 --lr-decay 2000 --ema 0.999 --coach --amp
 python duel.py G main_G:last_ema models/latest --test
 ```
 
-Danach die Übertragung mit demselben Netz wie beim Farbspiel. Eine eigene Auswahl ist nicht nötig:
+Danach die Übertragung mit demselben Netz wie beim Farbspiel, eine eigene Auswahl ist nicht nötig:
 
 ```sh
 python distill.py G netz_G --teacher main_G:last_ema --nets v4-1024x6 --decisions 2000 --student-games 0.5
@@ -129,15 +132,17 @@ mkdir docs/ergebnisse
 cp testresults/auswahl_D.csv docs/ergebnisse/
 cp testresults/duels.csv docs/ergebnisse/
 cp models/checkpoints/auswahl_D/log.csv docs/ergebnisse/log_auswahl_D.csv
-cp models/checkpoints/netz_D/log.csv docs/ergebnisse/log_netz_D.csv
 cp models/checkpoints/weiter_D/log.csv docs/ergebnisse/log_weiter_D.csv
 cp models/checkpoints/gross_D/log.csv docs/ergebnisse/log_gross_D.csv
+cp models/checkpoints/netz_D/log.csv docs/ergebnisse/log_netz_D.csv
+cp models/checkpoints/main_G/log.csv docs/ergebnisse/log_main_G.csv
+cp models/checkpoints/netz_G/log.csv docs/ergebnisse/log_netz_G.csv
 git add docs/ergebnisse
 git commit -m "Ergebnisse Phase 2"
 git push
 ```
 
-Zwischenstände helfen auch schon, fehlende Dateien einfach weglassen. Danach startet Phase 3 mit dem Prompt aus Anhang C des [Verbesserungsplans](VERBESSERUNGSPLAN.md).
+Zwischenstände helfen auch schon, fehlende Dateien einfach weglassen. Die Ergebnisse vom Farbspiel (Schritt 1 bis 5) reichen, um mit Phase 3 zu beginnen, der Grand kann danach laufen. Phase 3 startet mit dem Prompt aus Anhang C des [Verbesserungsplans](VERBESSERUNGSPLAN.md).
 
 ## Gut zu wissen
 

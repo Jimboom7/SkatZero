@@ -11,6 +11,7 @@ from unittest.mock import patch
 import torch
 
 import compare_nets
+from skatzero.dmc.neural_net import DMCNetGrown
 from skatzero.evaluation import duel
 from skatzero.evaluation.vec_engine import load_nets
 from skatzero.fast import distill, trainer
@@ -364,6 +365,17 @@ class TestDistiller(unittest.TestCase):
         for kind, difference in (('solo', 1.5), ('opponents', 6), ('pairs', 1.5)): # Opponents: 4 times the value of the old network
             legal = single[False, kind]['values'] > -math.inf
             self.assertTrue(torch.allclose(mean[False, kind]['values'][legal], single[False, kind]['values'][legal] + difference, atol=1e-3))
+
+    def test_grown_teacher(self):
+        # Directly after adding blocks (train_fast.py --grow) the values are the same
+        trainer.FastTrainer('D', 'grown_D', init=LATEST, grow=(32, 1), ema=0.999, num_games=8, device='cpu')
+        old = self.get_distiller()
+        grown = Distiller('D', 'other', ['v2-32x1'], ['grown_D:last_ema'], num_games=32, test_games=16, batch_size=64, amp=False, device='cpu')
+        self.assertIsInstance(grown.teacher[0][0], DMCNetGrown)
+        self.assertEqual(grown.options['--teacher'], ['grown_D:0_ema'])
+        for kind in ('solo', 'opponents', 'pairs'):
+            self.assertTrue(torch.allclose(old.test_samples[False, kind]['values'], grown.test_samples[False, kind]['values'], atol=1e-3))
+        grown.train_step()
 
 if __name__ == '__main__':
     unittest.main()

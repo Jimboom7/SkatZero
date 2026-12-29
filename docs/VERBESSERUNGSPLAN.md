@@ -258,6 +258,8 @@ Bei 100.000 Zügen/s dauern 8 Mrd. rund 22 Stunden, mit dem alten Trainer 230–
   - *66 Paare gemeinsam:* Das große Netz rechnet einmal pro Hand, eine kleine Ausgabeschicht bewertet die Paare.
 - **Eingaben:** Einzeln zuschalten, damit der Nutzen messbar ist. Zuerst Reizhöhe (heute fehlt sie den Gegenspielern ganz) und wer den Stich hat (half den Gegenspielern im Test), danach Augen im Stich und höchste verbliebene Karte (im Test kein klarer Nutzen). Bei der Farbsortierung ist nur ein kleiner Effekt zu erwarten.
 
+**Umgesetzt am 29.12.2026.** Abweichungen und Messwerte in D.7, Befehle für den PC in der [Anleitung zu Phase 2](ANLEITUNG_PHASE2.md).
+
 ### 8.2 Phase 3: Selbstspiel mit dem neuen Netz
 - Deep Monte Carlo plus Coach. AdamW 3e-4 auf 1e-5, Lehrer-Gewicht linear über 1–2 Mrd. Züge auf 0.
 - **A/B-Test Perfect-Information-Baseline:** Ein Hilfsnetz V(h) sieht alle Karten und sagt das Ergebnis vorher (nur im Training). Das Spielnetz liefert zusätzlich einen Vorteil A(s, a), trainiert auf `R − V(h)`, gespielt wird die Karte mit dem höchsten A. Unverzerrt, weil der Spieler nur s kennt: `E[R − V(h) | s, a] = Q(s, a) − E[V(h) | s]`, und der zweite Term hängt nicht von a ab. Für V(h) den Stand vor dem Update verwenden. Dieser Zuschnitt auf Deep Monte Carlo ist eine eigene Übertragung von PerfectDou und so nicht veröffentlicht.
