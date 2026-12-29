@@ -101,6 +101,15 @@ python train_fast.py D my_run_D --init skat_lstm_D --frames 500
 ```
 `benchmark.py` checks the engine on your GPU and shows the fastest settings. `train_fast.py` starts a new run in `models/checkpoints/my_run_D` from the folder `skat_lstm_D` (or from `models/latest`) and trains for 500 million moves. The same command continues an interrupted run. With `--coach` mainly deals that are still open are played (coach-guided learning, see [DouZero+](https://arxiv.org/abs/2204.02558)). All options: `python train_fast.py --help`
 
+#### New networks (suit games and Grand)
+
+`distill.py` trains networks with a new architecture: one for the soloplayer and one for both opponents, both rate all 32 cards in one pass. They start with random weights and learn from the values an existing model gives to all cards. Several networks can learn from the same games, `compare_nets.py` then plays duels between them and the existing model:
+```sh
+python distill.py D my_nets_D --teacher models/latest --nets v1 v2 v2-1024x6 --decisions 200
+python compare_nets.py D my_nets_D
+```
+The names of the networks are explained in `skatzero/fast/network.py`. At the moment the new networks only work in `duel.py`, not in the API.
+
 ### Evaluation
 
 To evaluate the trained models, run the following command:

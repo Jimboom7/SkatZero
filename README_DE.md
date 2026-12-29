@@ -112,7 +112,16 @@ python train_fast.py D mein_lauf_D --init skat_lstm_D --frames 500
 ```
 `benchmark.py` prüft die Engine auf der eigenen GPU und zeigt die schnellsten Einstellungen. `train_fast.py` startet einen neuen Lauf in `models/checkpoints/mein_lauf_D` aus dem Ordner `skat_lstm_D` (oder aus `models/latest`) und trainiert 500 Millionen Züge. Derselbe Befehl setzt einen unterbrochenen Lauf fort. Mit `--coach` werden vor allem noch offene Spiele gespielt (Coach-guided Learning, siehe [DouZero+](https://arxiv.org/abs/2204.02558)). Alle Optionen: `python train_fast.py --help`
 
-Die Befehle für den aktuellen Verbesserungsplan stehen in der [Anleitung zu Phase 1](docs/ANLEITUNG_PHASE1.md).
+#### Neue Netze (Farbspiel und Grand)
+
+`distill.py` trainiert Netze mit einem neuen Aufbau: eines für den Alleinspieler und eines für beide Gegenspieler, beide bewerten alle 32 Karten in einem Durchlauf. Sie beginnen mit zufälligen Gewichten und lernen aus den Werten, die ein vorhandenes Modell allen Karten gibt. Mehrere Netze können aus denselben Partien lernen, `compare_nets.py` lässt sie danach im Duell gegen das vorhandene Modell spielen:
+```sh
+python distill.py D meine_netze_D --teacher models/latest --nets v1 v2 v2-1024x6 --decisions 200
+python compare_nets.py D meine_netze_D
+```
+Die Namen der Netze sind in `skatzero/fast/network.py` erklärt. Bisher funktionieren die neuen Netze nur in `duel.py`, nicht in der API.
+
+Die Befehle für den aktuellen Verbesserungsplan stehen in der [Anleitung zu Phase 2](docs/ANLEITUNG_PHASE2.md), die Läufe davor in der [Anleitung zu Phase 1](docs/ANLEITUNG_PHASE1.md).
 
 ### Evaluation
 

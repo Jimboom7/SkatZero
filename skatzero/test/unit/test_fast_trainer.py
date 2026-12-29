@@ -16,6 +16,7 @@ import torch
 from skatzero.dmc.trainer import learn
 from skatzero.env.feature_transformations import convert_card_to_action_id, get_card_encoding
 from skatzero.env.skat import SkatEnv
+from skatzero.evaluation.duel import duel
 from skatzero.evaluation.simulation import load_model
 from skatzero.evaluation.vec_engine import CARDS, deal_cards
 from skatzero.fast import trainer
@@ -244,6 +245,53 @@ class TestRuns(TrainerTest):
         for p in range(3):
             self.assertTrue(same_weights(load_model(f'models/checkpoints/other/{p}_0.pth').net, fast.nets[p]))
             self.assertTrue(same_weights(load_model(f'models/checkpoints/other/{p}_0_ema.pth').net, fast.ema_nets[p]))
+
+    def test_growing(self):
+        # Start from a run with optimizer and averaged weights, and from other models
+        options = {'num_games': 16, 'batch_size': 100}
+        fast = self.get_trainer(init=LATEST, ema=0.9, **options)
+        fast.warmup = 0
+        fast.train_step()
+        fast.save()
+        for init, ema in (('test', 0.9), (LATEST, 0)):
+            grown = self.get_trainer(name=f'grown_{ema}', init=init, ema=ema, grow=(32, 2), **options)
+            old_nets = fast.nets if init == 'test' else [load_model(f'{LATEST}/D_{p}.pth').net for p in range(3)]
+            self.assertEqual((grown.warmup, grown.frames), (WARMUP, fast.frames if init == 'test' else 0))
+            for position, (net, old) in enumerate(zip(grown.nets, old_nets)):
+                obs, history, rows, cards = torch.rand(4, old.fc_layers[0].in_features - 160), torch.rand(4, 10, 105), torch.arange(4), torch.arange(4)
+                with torch.no_grad():
+                    self.assertTrue(torch.equal(net.action_values(obs, history, rows, cards), old.action_values(obs, history, rows, cards)))
+                    if ema:
+                        self.assertTrue(torch.equal(grown.ema_nets[position].action_values(obs, history, rows, cards), fast.ema_nets[position].action_values(obs, history, rows, cards)))
+            if init == 'test':
+                before, after = fast.optimizers[1].state_dict()['state'], grown.optimizers[1].state_dict()['state']
+                self.assertEqual(before.keys(), after.keys())
+                self.assertTrue(all(torch.equal(before[i]['square_avg'], after[i]['square_avg']) for i in before))
+            start = [weights.clone() for weights in grown.nets[0].parameters()]
+            grown.warmup = 1
+            grown.train_step()
+            self.assertGreater(len(grown.optimizers[0].state_dict()['state']), 14) # Also for the new blocks
+            grown.warmup = 0
+            grown.train_step()
+            self.assertTrue(all(not torch.equal(a, b) for a, b in zip(start[-2:], list(grown.nets[0].parameters())[-2:])))
+            grown.save()
+            again = self.get_trainer(name=f'grown_{ema}', ema=ema, grow=(32, 2), **options)
+            self.assertTrue(all(same_weights(a, b) for a, b in zip(grown.nets, again.nets)))
+            self.assertEqual(again.warmup, 0)
+            with self.assertRaisesRegex(ValueError, 'Please use the same options'):
+                self.get_trainer(name=f'grown_{ema}', ema=ema, **options)
+            # Other runs take over the blocks, they work in the duel like all other networks
+            other = self.get_trainer(name=f'other_{ema}', init=f'grown_{ema}', **options)
+            self.assertTrue(same_weights(other.nets[2], grown.nets[2]))
+            with self.assertRaisesRegex(ValueError, 'already have additional blocks: 32x2'):
+                self.get_trainer(name=f'wrong_{ema}', init=f'grown_{ema}', grow=(64, 2), **options)
+            rewards = duel('D', f'grown_{ema}:first', f'grown_{ema}:last', [range(100, 103)])
+            self.assertEqual(rewards.shape, (3, 3))
+        fast.options.pop('--grow') # Run of an older version of the trainer
+        fast.save()
+        self.get_trainer(ema=0.9, **options)
+        with self.assertRaisesRegex(ValueError, 'Please use the same options'):
+            self.get_trainer(ema=0.9, grow=(32, 2), **options)
 
     def test_learning_rate_for_old_trainer(self):
         # The old trainer takes the learning rate from the file

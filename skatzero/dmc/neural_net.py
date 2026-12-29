@@ -57,6 +57,72 @@ class DMCNet(nn.Module):
             x = self.fc_layers[1:-1](x)
         return self.fc_layers[-1](x).flatten()
 
+class ResidualBlock(nn.Module):
+    def __init__(self, width):
+        super().__init__()
+        self.norm = nn.LayerNorm(width)
+        self.first, self.second = nn.Linear(width, width), nn.Linear(width, width)
+
+    def forward(self, x):
+        return x + self.second(F.relu(self.first(F.relu(self.norm(x)))))
+
+class DMCNetGrown(DMCNet):
+    """
+    DMCNet with residual blocks that see the state, but not the card. Their result is added in front of all hidden layers.
+    New blocks have no effect at the beginning, so the training of a DMCNet can be continued without losing anything.
+    """
+    def __init__(
+        self,
+        state_shape,
+        action_shape,
+        mlp_layers=[512,512,512,512,512],
+        width=1024,
+        blocks=4
+    ):
+        super().__init__(state_shape, action_shape, mlp_layers)
+        self.hidden_sizes = mlp_layers
+        self.blocks = nn.Sequential(
+            nn.Linear(np.prod(state_shape) + 128, width),
+            *[ResidualBlock(width) for _ in range(blocks)],
+            nn.LayerNorm(width), nn.ReLU(),
+            nn.Linear(width, sum(mlp_layers)))
+        nn.init.zeros_(self.blocks[-1].weight)
+        nn.init.zeros_(self.blocks[-1].bias)
+
+    @staticmethod
+    def get_size(weights):
+        """ Width and number of the blocks in a state_dict, None for the other networks """
+        return (weights['blocks.0.bias'].shape[0], sum(name.endswith('.norm.bias') for name in weights)) if 'blocks.0.bias' in weights else None
+
+    def forward(self, obs, history, actions):
+        rows = slice(None)
+        if history.dim() == 2: # One state with several actions
+            history, obs, rows = history[None], obs[:1], torch.zeros(len(actions), dtype=torch.int64, device=actions.device)
+        state = self.get_state(obs, history)
+        return self.rate(state, self.fc_layers[0](torch.cat((state[rows], actions), 1)), rows)
+
+    def action_values(self, obs, history, rows, *cards, amp=False):
+        """ See DMCNet """
+        state = self.get_state(obs, history)
+        weight, bias = self.fc_layers[0].weight, self.fc_layers[0].bias
+        x = F.linear(state, weight[:,:-32], bias)[rows]
+        for card in cards:
+            x = x + weight[:,-32:].t()[card]
+        return self.rate(state, x, rows, amp)
+
+    def get_state(self, obs, history):
+        return torch.cat([self.lstm(history)[0][:,-1,:], obs], dim=-1)
+
+    def rate(self, state, x, rows, amp=False):
+        """ x: Result of the first layer for every action, rows: index of its state """
+        scale = 16 if amp else 1 # See DMCNet.action_values
+        with torch.autocast(x.device.type, torch.float16, enabled=amp):
+            additions = (self.blocks(state) / scale).split(self.hidden_sizes, 1)
+            x = F.relu(x / scale + additions[0][rows])
+            for layer, addition in zip(self.fc_layers[2:-1:2], additions[1:]):
+                x = F.relu(F.linear(x, layer.weight, layer.bias / scale) + addition[rows])
+        return self.fc_layers[-1](x.float() * scale).flatten()
+
 class DMCNetLSTM(DMCNet):
     """ Compatibility for older models"""
     def __init__(

@@ -13,6 +13,7 @@ from torch import nn
 from torch.optim.swa_utils import get_ema_multi_avg_fn
 
 from skatzero.dmc.model import DMCModel
+from skatzero.dmc.neural_net import DMCNetGrown
 from skatzero.dmc.utils import create_optimizers, save_checkpoint
 from skatzero.env.skat import SkatEnv
 from skatzero.evaluation.vec_engine import check_name, load_nets
@@ -39,6 +40,7 @@ class FastTrainer(Run):
         beta_frames (int): Million moves until the filter reaches this strength
         decay_frames (int): Million moves at the end of the run in which the learning rate falls to learning_rate_end
         ema (float): Also saves averaged weights with this decay per update, e.g. 0.999 (0: off)
+        grow (tuple): Adds residual blocks to the networks of init: width and number, see DMCNetGrown
         amp (boolean): Half precision for the choice of the cards (not for learning)
         compile (boolean): torch.compile for learning
         save_interval (int): Million moves between two checkpoints
@@ -56,6 +58,7 @@ class FastTrainer(Run):
         beta_frames=100,
         decay_frames=0,
         ema=0,
+        grow=None,
         amp=False,
         compile=False,
         save_interval=50,
@@ -79,6 +82,7 @@ class FastTrainer(Run):
         self.beta_frames = beta_frames * MILLION
         self.decay_frames = decay_frames * MILLION
         self.ema = ema
+        self.grow = grow
         self.amp = amp
         self.save_interval = save_interval * MILLION
         self.exp_epsilon = exp_epsilon
@@ -99,6 +103,7 @@ class FastTrainer(Run):
         self.deals = DealGenerator(gametype, self.device, seed, shuffles=16384 if self.device.type == 'cuda' else 4096)
         self.coach = Coach(self.device) if coach else None
         env = SkatEnv(gametype=gametype)
+        self.state_shape = env.state_shape
         self.model = DMCModel(env.state_shape, env.action_shape, device='cpu')
         self.optimizers = None
         self.frames = self.start_frames = 0
@@ -106,7 +111,7 @@ class FastTrainer(Run):
         self.warmup = 0
         self.stats = {f'{key}_{p}': 0 for key in ('mean_episode_return', 'loss') for p in range(3)} # Same keys as the old trainer
         self.ema_nets = None
-        self.options = {'--init': init, '--coach': coach, '--beta': beta, '--ema': ema, '--lr-decay': decay_frames} # Must not change when continuing
+        self.options = {'--init': init, '--coach': coach, '--beta': beta, '--ema': ema, '--lr-decay': decay_frames, '--grow': grow} # Must not change when continuing
         self.load(init, alpha, momentum, epsilon)
         self.end_frames = self.start_frames + frames * MILLION
         self.forward = [torch.compile(net) if compile else net for net in self.nets]
@@ -136,13 +141,21 @@ class FastTrainer(Run):
             weights = [net.state_dict() for net in load_nets(init, self.gametype)]
         else:
             weights = [net.state_dict() for net in self.nets] # Random
-        for agent, agent_weights in zip(self.model.get_agents(), weights):
-            agent.load_state_dict(agent_weights)
+        size = DMCNetGrown.get_size(weights[0])
+        is_growing = self.grow is not None and size is None
+        if self.grow is not None and size not in (None, self.grow):
+            raise ValueError(f'The networks of {path or init} already have additional blocks: {size[0]}x{size[1]}')
+        for agent, state_shape, agent_weights in zip(self.model.get_agents(), self.state_shape, weights):
+            if size or self.grow:
+                agent.net = DMCNetGrown(state_shape, agent.action_shape, width=(size or self.grow)[0], blocks=(size or self.grow)[1])
+            agent.load_state_dict({**agent.state_dict(), **agent_weights} if is_growing else agent_weights)
             agent.net.to(self.device)
         self.optimizers = create_optimizers(3, self.learning_rate, momentum, epsilon, alpha, self.model)
         for optimizer, optimizer_state in zip(self.optimizers, state.get('optimizer_state_dict', [])):
+            if is_growing: # The weights of the new blocks are behind the old ones
+                optimizer_state['param_groups'][0]['params'] = optimizer.state_dict()['param_groups'][0]['params']
             optimizer.load_state_dict(optimizer_state)
-        self.warmup = state.get('warmup', 0 if state or not init else WARMUP)
+        self.warmup = WARMUP if is_growing else state.get('warmup', 0 if state or not init else WARMUP)
         self.frames = state.get('frames', 0)
         self.stats.update(state.get('stats', {}))
         if self.coach is not None:
@@ -152,7 +165,7 @@ class FastTrainer(Run):
         if self.ema:
             self.ema_nets = copy.deepcopy(self.nets)
             for net, net_weights in zip(self.ema_nets, state.get('ema_state_dict') or []):
-                net.load_state_dict(net_weights)
+                net.load_state_dict({**net.state_dict(), **net_weights} if is_growing else net_weights)
 
         if is_new:
             self.start_frames = self.frames
@@ -173,7 +186,7 @@ class FastTrainer(Run):
     def check_continued_run(self, state):
         if 'options' not in state:
             raise ValueError(f'{self.folder} belongs to the old trainer and is not changed. Use another name and --init {os.path.basename(self.folder)}')
-        for option, value in state['options'].items():
+        for option, value in {'--grow': None, **state['options']}.items(): # New option, missing in older runs
             if self.options[option] != value and not (option == '--init' and self.options[option] is None):
                 raise ValueError(f'The run in {self.folder} was started with {option} {value}, not {self.options[option]}. '
                                  'Please use the same options to continue it, or another name for a new run')

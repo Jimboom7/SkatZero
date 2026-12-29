@@ -5,7 +5,7 @@ from unittest.mock import MagicMock
 
 import torch.onnx
 
-from skatzero.dmc.neural_net import DMCNet
+from skatzero.dmc.neural_net import DMCNet, DMCNetGrown
 
 def export(*args, **kwargs):
     """ torch.onnx.export without the need for additional packages """
@@ -26,8 +26,10 @@ def export(*args, **kwargs):
 def convert_onnx(player_id, input_size, gametype, postfix, folder='skat_lstm'):
 
     path = 'models/checkpoints/' + folder + '_' + gametype + '/' + str(player_id) + '_' + postfix + '.pth'
-    model = DMCNet(input_size, 32)
-    model.load_state_dict(torch.load(path, map_location='cpu', weights_only=False).state_dict())
+    weights = torch.load(path, map_location='cpu', weights_only=False).state_dict()
+    size = DMCNetGrown.get_size(weights)
+    model = DMCNetGrown(input_size, 32, width=size[0], blocks=size[1]) if size else DMCNet(input_size, 32)
+    model.load_state_dict(weights)
 
     model.eval()
 

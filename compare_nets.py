@@ -34,22 +34,32 @@ def read_run(name):
             values = {row['net']: row for row in csv.DictReader(file)}
     return options['--nets'], options['--teacher'], values
 
-def print_table(rows, against, deals):
-    """ rows: (net, values of the duel, values of the log), the best one first """
-    print(f'\nNetworks against {against}, {deals} deals:')
-    names = ('score', 'as soloplayer', 'as opponents')
-    width = max(len(net) for net, _, _ in rows)
-    print(f'{"":{width}}' + ''.join(f'{name:>18}' for name in names) + ''.join(f'{name:>12}' for name in LOG_VALUES.values()))
-    for net, values, log in rows:
-        print(f'{net:{width}}' + ''.join(f'{format_value(values[name]):>18}' for name in names) + ''.join(f'{float(log.get(key, "nan")):12.2f}' for key in LOG_VALUES))
+def get_table(results):
+    """ results: {net: results of all deals, see duel}. Returns {net: mean and standard error of the values}, the best one first. All networks played the same deals """
+    scores = {net: rewards[:, 0] - rewards[:, 1] for net, rewards in results.items()}
+    best = max(scores, key=lambda net: scores[net].mean())
+    table = {}
+    for net in sorted(scores, key=lambda net: -scores[net].mean()):
+        values, difference = summarize(results[net]), scores[net] - scores[best]
+        table[net] = {name: values[name] for name in ('score', 'as soloplayer', 'as opponents')}
+        table[net]['to the best'] = difference.mean(), difference.std() / len(difference) ** 0.5
+    return table
 
-def save_table(rows, file):
+def print_table(table, log, against, deals):
+    print(f'\nNetworks against {against}, {deals} deals:')
+    width = max(len(net) for net in table)
+    print(f'{"":{width}}' + ''.join(f'{name:>18}' for name in list(table.values())[0]) + ''.join(f'{name:>12}' for name in LOG_VALUES.values()))
+    for net, values in table.items():
+        print(f'{net:{width}}' + ''.join(f'{format_value(value):>18}' for value in values.values()) + ''.join(f'{float(log.get(net, {}).get(key, "nan")):12.2f}' for key in LOG_VALUES))
+    print('A difference to the best network counts from 2 standard errors on')
+
+def save_table(table, log, file):
     os.makedirs(os.path.dirname(file), exist_ok=True)
     with open(file, 'w', encoding='utf-8', newline='') as csv_file:
         writer = csv.writer(csv_file, lineterminator='\n')
-        writer.writerow(['net', 'score', 'score error', 'as soloplayer', 'as opponents', *LOG_VALUES])
-        for net, values, log in rows:
-            writer.writerow([net, *(f'{value:.4f}' for value in (*values['score'], values['as soloplayer'][0], values['as opponents'][0])), *(log.get(key, '') for key in LOG_VALUES)])
+        writer.writerow(['net', *(column for name in list(table.values())[0] for column in (name, f'{name} error')), *LOG_VALUES])
+        for net, values in table.items():
+            writer.writerow([net, *(f'{number:.4f}' for value in values.values() for number in value), *(log.get(net, {}).get(key, '') for key in LOG_VALUES)])
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -71,14 +81,13 @@ def main():
         except (OSError, ValueError) as error:
             raise SystemExit(f'Error: {error}') from None
         chunks = get_chunks(args.gametype, args.deals)
-        rows = [(net, summarize(run_duel(args.gametype, source, against, chunks, processes=args.processes)), log.get(net, {})) for net, source in zip(nets, sources)]
+        table = get_table({net: run_duel(args.gametype, source, against, chunks, processes=args.processes) for net, source in zip(nets, sources)})
     except KeyboardInterrupt:
         raise SystemExit('Stopped') from None
-    rows.sort(key=lambda row: -row[1]['score'][0])
-    print_table(rows, against, args.deals)
+    print_table(table, log, against, args.deals)
     file = f'testresults/{os.path.basename(os.path.normpath(args.name))}.csv'
-    save_table(rows, file)
-    print(f'Saved in {file}. A difference between two networks counts from about 3 standard errors on, because each of them has its own error')
+    save_table(table, log, file)
+    print(f'Saved in {file}')
 
 if __name__ == '__main__':
     main()

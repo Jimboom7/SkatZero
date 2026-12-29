@@ -24,7 +24,7 @@ from skatzero.fast.run import Run
 NOISY_GAMES, NOISE = 0.5, 0.1 # In half of the games 10 % of the cards are random, so the networks also learn unusual situations
 TEMPERATURE = 2 # Points: Cards with this distance to the best one still count for the choice
 ERROR = 5 # Points: Larger errors of the values only count linearly
-WEIGHTS = {'values': 1, 'choice': 1, 'results': 1, 'auxiliary': 0.1}
+WEIGHTS = {'values': 1, 'choice': 1, 'results': 1, 'auxiliary': 0.1, 'lost': 0, 'important': 0}
 AVERAGE = 0.999 # Decay of the averaged weights per update
 
 
@@ -277,6 +277,9 @@ class Distiller(Run):
         log_choice = (points / TEMPERATURE).masked_fill(~legal, -1e9).log_softmax(1)
         best = (target / TEMPERATURE).masked_fill(~legal, -1e9).log_softmax(1)
         losses['choice'] = (best.exp() * (best - log_choice) * legal).sum(1)
+        worse = target.masked_fill(~legal, -math.inf).amax(1, keepdim=True) - target # Points lost with every card
+        losses['lost'] = (log_choice.exp() * worse * legal).sum(1) / 10
+        losses['important'] = losses['choice'] * (((worse * legal).sum(1) / legal.sum(1)) / 10).clamp(0.2, 10)
 
         rows = torch.arange(len(points), device=self.device)
         if net.options.has_classes:

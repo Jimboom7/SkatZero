@@ -10,7 +10,9 @@ The name describes the network, e.g. v2-1024x6+winner+level:
     -512x4      Width and number of the residual blocks (default)
     -value      One value for every card. Default: probabilities of the 6 possible results and the points of the soloplayer
     -steps      Discards one card after the other. Default: rates all 66 pairs
+    -shared     The same small network rates every card. Default: only one layer after the blocks
     +winner     Additional inputs: winner, points, level, highest, see inputs.py
+    +sums       Points of both sides as 120 inputs "at least n points", so similar numbers of points are similar for the network
     +suits      Unique order of the suits, see Games.sort_suits
 """
 import re
@@ -19,7 +21,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from skatzero.dmc.neural_net import DMCNet
+from skatzero.dmc.neural_net import DMCNet, ResidualBlock
 from skatzero.dmc.utils import save_checkpoint
 from skatzero.fast.inputs import EXTRA_SIZES, get_extra_columns
 
@@ -35,7 +37,8 @@ class Options:
         self.version, *changes = re.split(r'(?=[-+])', name)
         if self.version not in HISTORY:
             raise ValueError(f'{name}: A network starts with {", ".join(HISTORY)}')
-        self.width, self.blocks, self.has_classes, self.has_pairs, self.unique_suits, self.extras = 512, 4, self.version != 'v0', True, False, ['second']
+        self.width, self.blocks, self.has_classes, self.has_pairs, self.is_shared, self.unique_suits = 512, 4, self.version != 'v0', True, False, False
+        self.extras, self.has_sums = ['second'], False
         for change in changes:
             size = re.fullmatch(r'-(\d+)x(\d+)', change)
             if size:
@@ -44,24 +47,18 @@ class Options:
                 self.has_classes = False
             elif change == '-steps':
                 self.has_pairs = False
+            elif change == '-shared':
+                self.is_shared = True
             elif change == '+suits':
                 self.unique_suits = True
+            elif change == '+sums':
+                self.has_sums = True
             elif change[0] == '+' and change[1:] in EXTRA_SIZES:
                 self.extras.append(change[1:])
             else:
                 raise ValueError(f'{name}: Unknown part {change}')
         if self.version == 'v0' and [change for change in changes if change not in ('-steps', '+suits')]:
             raise ValueError(f'{name}: v0 can only be changed with -steps and +suits')
-
-
-class ResidualBlock(nn.Module):
-    def __init__(self, width):
-        super().__init__()
-        self.norm = nn.LayerNorm(width)
-        self.first, self.second = nn.Linear(width, width), nn.Linear(width, width)
-
-    def forward(self, x):
-        return x + self.second(F.relu(self.first(F.relu(self.norm(x)))))
 
 
 class AttentionBlock(nn.Module):
@@ -87,7 +84,7 @@ class SkatNet(nn.Module):
         super().__init__()
         self.is_solo, self.options, self.unique_suits = is_solo, options, options.unique_suits
         columns = get_extra_columns(options.extras, is_solo)
-        size = (555 if is_solo else 573) + len(columns)
+        size = (555 if is_solo else 573) + len(columns) + 240 * options.has_sums
         self.history = HISTORY[options.version]
         if self.history == 'lstm':
             self.lstm = nn.LSTM(105, 128, batch_first=True)
@@ -106,10 +103,12 @@ class SkatNet(nn.Module):
         outputs = self.outputs = RESULTS + 1 if options.has_classes else 1
         self.start = nn.Linear(size, options.width)
         self.blocks = nn.Sequential(*[ResidualBlock(options.width) for _ in range(options.blocks)], nn.LayerNorm(options.width), nn.ReLU())
-        self.cards = nn.Linear(options.width, 32 * outputs)
+        def small_network():
+            return nn.Sequential(nn.ReLU(), nn.Linear(self.PAIR_SIZE, self.PAIR_SIZE), nn.ReLU(), nn.Linear(self.PAIR_SIZE, outputs))
+        self.cards = nn.Linear(options.width, 32 * (self.PAIR_SIZE if options.is_shared else outputs))
+        self.shared = small_network() if options.is_shared else nn.Identity()
         if is_solo and options.has_pairs:
-            self.pair_cards = nn.Linear(options.width, 32 * self.PAIR_SIZE)
-            self.pairs = nn.Sequential(nn.ReLU(), nn.Linear(self.PAIR_SIZE, self.PAIR_SIZE), nn.ReLU(), nn.Linear(self.PAIR_SIZE, outputs))
+            self.pair_cards, self.pairs = nn.Linear(options.width, 32 * self.PAIR_SIZE), small_network()
         self.places = nn.Linear(options.width, 32 * 3) # Only for learning: Who has the hidden cards?
         self.sides = nn.Linear(options.width, 32) # Only for learning: Does the soloplayer get this card?
 
@@ -128,6 +127,9 @@ class SkatNet(nn.Module):
             players = torch.where(second[:, None, None], history[:, :, [0, 2, 1]], history[:, :, :3])
             history = torch.cat((players, history[:, :, 3:]), 2).view(-1, 10, 105)
         parts = [obs, extra[:, self.extra_columns] * self.extra_scale]
+        if self.options.has_sums:
+            start = 288 if self.is_solo else 320 # Points of both sides, 121 inputs each
+            parts.append(obs[:, start:start+242].view(-1, 2, 121).flip(2).cumsum(2)[:, :, :-1].flatten(1))
         if self.history == 'lstm':
             with torch.autocast(obs.device.type, enabled=False): # Not every version of PyTorch has a LSTM for bfloat16
                 parts.append(self.lstm(history)[0][:, -1])
@@ -149,7 +151,7 @@ class SkatNet(nn.Module):
 
     def rate_cards(self, state, _):
         """ Outputs (n, 32, outputs) for all cards. state: result of encode """
-        return self.cards(state).view(len(state), 32, self.outputs)
+        return self.shared(self.cards(state).view(len(state), 32, self.PAIR_SIZE if self.options.is_shared else self.outputs))
 
     def rate_pairs(self, state, pairs):
         """ Outputs (n, number, outputs) for pairs (n, number, 2) of positions, the order of the two cards does not matter """

@@ -9,6 +9,8 @@ from unittest.mock import patch
 
 import torch
 
+import compare_nets
+from skatzero.evaluation import duel
 from skatzero.evaluation.vec_engine import load_nets
 from skatzero.fast import distill, trainer
 from skatzero.fast.deals import DealGenerator
@@ -179,13 +181,13 @@ class TestDistiller(unittest.TestCase):
         samples = fast.test_samples
         for student in fast.students:
             before = fast.evaluate(student)
-            losses = [fast.learn(student, samples) for _ in range(60)]
+            losses = [fast.learn(student, samples) for _ in range(40)]
             after = fast.evaluate(student)
             for key in ('lost_solo', 'lost_opponents', 'lost_discard', 'error_solo', 'error_opponents'):
                 self.assertLess(after[key], 0.35 * before[key], (student.name, key))
             for key in ('values_loss', 'choice_loss', 'results_loss', 'auxiliary_loss'):
                 self.assertLess(losses[-1][key], 0.8 * losses[0][key], (student.name, key))
-            self.assertEqual(student.updates[0], 60 * (len(samples[student.nets[0].unique_suits, 'solo']['choice']) // 64))
+            self.assertEqual(student.updates[0], 40 * (len(samples[student.nets[0].unique_suits, 'solo']['choice']) // 64))
 
     def test_learning_rate(self):
         fast = self.get_distiller(frames=100)
@@ -245,6 +247,30 @@ class TestDistiller(unittest.TestCase):
             pass
         with self.assertRaisesRegex(ValueError, 'another name'):
             self.get_distiller(name='other')
+
+    def test_compare_nets(self):
+        with patch.object(trainer, 'MILLION', 1000):
+            for nets, name in ((('v2-32x1', 'v4-32x1'), 'several_D'), (('v2-32x1',), 'one_D')):
+                fast = self.get_distiller(nets, name=name, frames=1)
+                fast.start()
+        def results(gametype, source_a, *_, **__): # The second network is better
+            score = 10 if 'v4' in source_a else -5
+            return torch.tensor([[70., 70 - score, 70]] * 9 + [[-130, -130, -130]]).numpy()
+        with patch.object(duel, 'duel', results), patch('sys.argv', ['compare_nets.py', 'D', 'several_D', '--deals', '10']):
+            compare_nets.main()
+        with open('testresults/several_D.csv', encoding='utf-8') as file:
+            rows = list(csv.DictReader(file))
+        self.assertEqual([(row['net'], float(row['score']), float(row['to the best'])) for row in rows], [('v4-32x1', 9, 0), ('v2-32x1', -4.5, -13.5)])
+        self.assertAlmostEqual(float(rows[1]['to the best error']), 15 * 0.09 ** 0.5 / 10 ** 0.5, 3)
+        self.assertGreater(float(rows[0]['lost_opponents']), 0)
+        with open('testresults/duels.csv', encoding='utf-8') as file:
+            self.assertEqual([(row['A'], row['B']) for row in csv.DictReader(file)], [(f'several_D/{net}:1', LATEST) for net in ('v2-32x1', 'v4-32x1')])
+        with patch('sys.argv', ['compare_nets.py', 'D', 'one_D', '--deals', '3', '--processes', '1']): # A real duel
+            compare_nets.main()
+        self.assertIn('v2-32x1', self.output.getvalue().splitlines()[-3])
+        for arguments, message in (['no_run_D'], 'not found'), (['one_D', '--version', '7'], 'net_7|7.pth'), ([os.path.dirname(LATEST)], 'no distillation'):
+            with patch('sys.argv', ['compare_nets.py', 'D', *arguments]), self.assertRaisesRegex(SystemExit, message):
+                compare_nets.main()
 
     def test_unstable_training_is_not_saved(self):
         fast = self.get_distiller()

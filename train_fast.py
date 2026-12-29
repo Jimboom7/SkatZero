@@ -6,9 +6,16 @@ Fast training for suit games (D) and Grand (G) on the GPU. Null still needs trai
 The same command continues an interrupted run, a higher number of frames makes it longer. Ctrl+C saves and stops.
 """
 import argparse
+import re
 
 from skatzero.fast.run import disable_power_throttling
 from skatzero.fast.trainer import FastTrainer
+
+def parse_size(text):
+    match = re.fullmatch(r'(\d+)x(\d+)', text)
+    if not match:
+        raise argparse.ArgumentTypeError('has to look like 1024x4')
+    return int(match[1]), int(match[2])
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description='Fast training for suit games (D) and Grand (G)')
@@ -21,6 +28,7 @@ if __name__ == '__main__':
     parser.add_argument('--beta', type=float, default=0.1, help='strength of the coach: the probability to win has to be between beta and 1 - beta (default: %(default)s)')
     parser.add_argument('--lr-decay', type=int, default=0, help='million moves at the end of the run with a falling learning rate (default: %(default)s)')
     parser.add_argument('--ema', type=float, default=0, help='also save averaged weights (<position>_<version>_ema.pth), e.g. 0.999')
+    parser.add_argument('--grow', type=parse_size, metavar='WIDTHxBLOCKS', help='adds residual blocks to the networks of --init, e.g. 1024x4. They have no effect at the beginning, so nothing is lost')
     parser.add_argument('--save-interval', type=int, default=50, help='million moves between two checkpoints (default: %(default)s)')
     parser.add_argument('--amp', action='store_true', help='half precision for choosing the cards')
     parser.add_argument('--compile', action='store_true', help='torch.compile for learning, does not work everywhere')
@@ -38,6 +46,7 @@ if __name__ == '__main__':
         beta=args.beta,
         decay_frames=args.lr_decay,
         ema=args.ema,
+        grow=args.grow,
         amp=args.amp,
         compile=args.compile,
         save_interval=args.save_interval,
