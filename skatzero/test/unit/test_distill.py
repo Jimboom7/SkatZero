@@ -334,8 +334,9 @@ class TestDistiller(unittest.TestCase):
             self.assertEqual({row['net'] for row in csv.DictReader(file)}, {nets[2]})
         # Networks without files can not be compared
         shutil.rmtree(f'models/checkpoints/test/{nets[0]}')
-        with patch('sys.argv', ['compare_nets.py', 'D', 'test', '--version', '3', '--deals', '2', '--processes', '1']):
+        with patch('sys.argv', ['compare_nets.py', 'D', 'test', '--version', '3', '--deals', '2', '--processes', '1', '--base', nets[0]]):
             compare_nets.main()
+        self.assertIn('compared to v1-32x1', self.output.getvalue()) # Instead of the missing one
         self.assertIn('v2-32x1 is left out', self.output.getvalue())
         self.assertIn('v4-32x1 is left out', self.output.getvalue())
 

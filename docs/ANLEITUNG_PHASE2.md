@@ -42,7 +42,7 @@ Sechs Netze lernen gleichzeitig aus denselben Partien. Jede Minute erscheint ein
 14 Netze lernen gleichzeitig, danach spielt jedes ein Duell gegen den Lehrer. Am besten über Nacht. Das Zeichen `;` startet den zweiten Befehl nach dem ersten.
 
 ```sh
-python distill.py D auswahl_D --teacher main_D:23200_ema --nets v0 v1 v2 v3 v4 v4-1024x6 v4-value v4-steps v4+winner v4+points v4+highest v4+sums v4+level v4+suits --decisions 200; python compare_nets.py D auswahl_D --base v4 --deals 100000
+python distill.py D auswahl_D --teacher main_D:23200_ema --nets v0 v1 v2 v3 v4 v4-1024x6 v4-value v4-steps v4+winner v4+points v4+highest v4+sums v4+level v4+suits --decisions 200; python compare_nets.py D auswahl_D --base v4 --deals 200000
 ```
 
 | Name | Bedeutung |
@@ -79,7 +79,7 @@ Den Namen hinter `--nets` durch den Gewinner aus Schritt 2 ersetzen. Strg+C been
 ## 4. Abnahme
 
 ```sh
-python duel.py D netz_D:last main_D:23200_ema
+python duel.py D netz_D:last main_D:23200_ema --deals 200000
 ```
 
 | Score | Bedeutung |
@@ -93,10 +93,10 @@ python duel.py D netz_D:last main_D:23200_ema
 Zweiter Weg zum selben Ziel: `--grow` baut in das alte Netz zusätzliche Residual-Blöcke ein, die am Anfang nichts bewirken. Es startet also genau so stark wie `main_D` und trainiert wie in Phase 1 weiter. Zum Vergleich läuft das unveränderte Netz gleich lang weiter.
 
 ```sh
-python train_fast.py D weiter_D --init main_D --frames 2000 --ema 0.999 --coach --amp
-python train_fast.py D gross_D --init main_D --frames 2000 --ema 0.999 --coach --amp --grow 1024x4
+python train_fast.py D weiter_D --init main_D --frames 2000 --lr-decay 1000 --ema 0.999 --coach --amp
+python train_fast.py D gross_D --init main_D --frames 2000 --lr-decay 1000 --ema 0.999 --coach --amp --grow 1024x4
 python duel.py D gross_D:last_ema weiter_D:last_ema --deals 200000
-python duel.py D gross_D:last_ema main_D:23200_ema
+python duel.py D weiter_D:last_ema main_D:23200_ema --deals 200000
 ```
 
 - **Das größere Netz lohnt sich, wenn** es im ersten Duell mindestens 2 Standardfehler besser ist.
@@ -107,7 +107,7 @@ python duel.py D gross_D:last_ema main_D:23200_ema
 Für den Grand fehlt noch Phase 1. Der Coach hat sich beim Farbspiel bewährt, deshalb reicht hier der Hauptlauf:
 
 ```sh
-python train_fast.py G main_G --init skat_lstm_G --frames 4000 --lr-decay 2000 --ema 0.999 --coach --amp
+python train_fast.py G main_G --init skat_lstm_G --frames 6000 --lr-decay 2000 --ema 0.999 --coach --amp
 python duel.py G main_G:last_ema models/latest --test
 ```
 
@@ -115,7 +115,7 @@ Danach die Übertragung mit demselben Netz wie beim Farbspiel. Eine eigene Auswa
 
 ```sh
 python distill.py G netz_G --teacher main_G:last_ema --nets v4-1024x6+winner+sums+suits --decisions 2000 --student-games 0.5
-python duel.py G netz_G:last main_G:last_ema
+python duel.py G netz_G:last main_G:last_ema --deals 200000
 ```
 
 ## 7. Ergebnisse zurückgeben

@@ -102,9 +102,10 @@ def main():
         except (OSError, ValueError) as error:
             raise SystemExit(f'Error: {error}') from None
         chunks = get_chunks(args.gametype, args.deals)
-        table = get_table({net: run_duel(args.gametype, source, against, chunks, processes=args.processes) for net, source in sources.items()}, args.base)
+        results = {net: run_duel(args.gametype, source, against, chunks, processes=args.processes) for net, source in sources.items()}
     except KeyboardInterrupt:
         raise SystemExit('Stopped') from None
+    table = get_table(results, args.base if args.base in sources else None)
     print_table(table, log, against, args.deals)
     file = f'testresults/{os.path.basename(os.path.normpath(args.name))}.csv'
     try:

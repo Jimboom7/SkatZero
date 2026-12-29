@@ -110,13 +110,13 @@ Die meisten Parameter in der Datei können in der Regel unverändert bleiben. Le
 python benchmark.py D
 python train_fast.py D mein_lauf_D --init skat_lstm_D --frames 500
 ```
-`benchmark.py` prüft die Engine auf der eigenen GPU und zeigt die schnellsten Einstellungen. `train_fast.py` startet einen neuen Lauf in `models/checkpoints/mein_lauf_D` aus dem Ordner `skat_lstm_D` (oder aus `models/latest`) und trainiert 500 Millionen Züge. Derselbe Befehl setzt einen unterbrochenen Lauf fort. Mit `--coach` werden vor allem noch offene Spiele gespielt (Coach-guided Learning, siehe [DouZero+](https://arxiv.org/abs/2204.02558)). Alle Optionen: `python train_fast.py --help`
+`benchmark.py` prüft die Engine auf der eigenen GPU und zeigt die schnellsten Einstellungen. `train_fast.py` startet einen neuen Lauf in `models/checkpoints/mein_lauf_D` aus dem Ordner `skat_lstm_D` (oder aus `models/latest`) und trainiert 500 Millionen Züge. Derselbe Befehl setzt einen unterbrochenen Lauf fort. Mit `--coach` werden vor allem noch offene Spiele gespielt (Coach-guided Learning, siehe [DouZero+](https://arxiv.org/abs/2204.02558)). `--grow 1024x4` erweitert die Netze um Residual-Blöcke, die am Anfang nichts bewirken, das Modell startet also gleich stark. Alle Optionen: `python train_fast.py --help`
 
 #### Neue Netze (Farbspiel und Grand)
 
 `distill.py` trainiert Netze mit einem neuen Aufbau: eines für den Alleinspieler und eines für beide Gegenspieler, beide bewerten alle 32 Karten in einem Durchlauf. Sie beginnen mit zufälligen Gewichten und lernen aus den Werten, die ein vorhandenes Modell allen Karten gibt. Mehrere Netze können aus denselben Partien lernen, `compare_nets.py` lässt sie danach im Duell gegen das vorhandene Modell spielen:
 ```sh
-python distill.py D meine_netze_D --teacher models/latest --nets v1 v2 v2-1024x6 --decisions 200
+python distill.py D meine_netze_D --teacher models/latest --nets v1 v4 v4-1024x6 --decisions 200
 python compare_nets.py D meine_netze_D
 ```
 Die Namen der Netze sind in `skatzero/fast/network.py` erklärt. Bisher funktionieren die neuen Netze nur in `duel.py`, nicht in der API.
