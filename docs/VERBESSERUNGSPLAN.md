@@ -550,3 +550,68 @@ Das Netz sieht dieselbe Lage dann in zwei Schreibweisen und bewertet sie um 4–
 | Zusätzliche Eingaben | Dagegen: PerfectDou gab DouZero abgeleitete Eingaben, ohne Verbesserung. Dafür: KataGo, Faktor 1,55, aber mit viel schwerer zu berechnenden Eingaben und kleinen Regeloptimierungen |
 
 Von WagerWin, DouMH und RARSMSDou war nur das Abstract oder ein Zitat lesbar.
+
+### D.7 Umsetzung von Phase 2 (29.12.2026)
+
+**Was es jetzt gibt**
+
+| Datei | Inhalt |
+|---|---|
+| `distill.py`, `skatzero/fast/distill.py` | Der Lehrer spielt und bewertet alle Karten, mehrere neue Netze lernen gleichzeitig aus denselben Partien |
+| `skatzero/fast/network.py` | Netze V0 bis V4 mit allen Varianten aus 8.1, der Name beschreibt das Netz |
+| `skatzero/fast/inputs.py` | Zusätzliche Eingaben, einzeln zuschaltbar |
+| `skatzero/fast/play.py` | Alte und neue Netze spielen in derselben Engine, `duel.py` lädt beide |
+| `compare_nets.py` | Duelle aller Netze eines Laufs gegen den Lehrer, mit Tabelle |
+| `train_fast.py --grow` | Erweitert ein altes Netz um Residual-Blöcke, ohne dass Stärke verloren geht |
+| [Anleitung zu Phase 2](ANLEITUNG_PHASE2.md) | Befehle für den PC |
+
+**Abweichungen vom Plan**
+
+- **Keine gespeicherten Partien:** Der Lehrer spielt laufend neue Partien, aus denen alle Kandidaten gleichzeitig lernen. Das spart den Datensatz, die Netze können nichts auswendig lernen, und jeder Kandidat sieht dieselben Daten.
+- **Neues Lernziel „verlorene Punkte“:** Zusätzlich zu Kartenwerten und Rangfolge lernt das Netz direkt, möglichst wenige Punkte zu verschenken. Anlass: Im ersten Versuch verursachten 5 % der Entscheidungen rund 75 % des Verlusts, vor allem mit 3 bis 6 Karten auf der Hand.
+- **V4 ergänzt:** Verlauf pro Stich, dieselbe kleine Schicht für alle 10 Stiche.
+- **Eingabe `+sums` ergänzt:** Augen beider Seiten als 120 Eingaben „mindestens n Augen“. Keine neue Information, aber ähnliche Augenzahlen sind für das Netz dann auch ähnlich.
+- **Erweitertes altes Netz ergänzt** (`--grow`): Zusätzliche Residual-Blöcke sehen den Spielzustand und wirken auf alle Schichten des alten Netzes. Am Anfang liefern sie 0, das Netz spielt also genau wie vorher. Alle alten Programme funktionieren damit weiter.
+- **Reizhöhe ohne neues API-Argument:** Die nötige Spielstufe folgt aus `bid1`, `bid2` und der echten Trumpffarbe, die die API schon bekommt.
+- **Verschoben auf Phase 4:** `api.py`, `test.py` und ONNX für die neuen Netze. Bis dahin funktionieren sie nur in `duel.py`.
+
+**Messungen in der Cloud.** Alles im Kleinen auf der CPU: 1 bis 30 Mio. statt 200 bis 2.000 Mio. Entscheidungen, Lehrer ist `models/latest`. Die Läufe zeigen, ob alles funktioniert und was schneller lernt, nicht was am Ende stärker spielt.
+- *Verlust:* Punkte pro Entscheidung, die das Netz nach Urteil des Lehrers verschenkt (allein / gegen / Drücken). Er sagt das Duell ungefähr vorher.
+- *Duell:* Score gegen den Lehrer, je 8.000 Entwicklungs-Deals, ±0,9.
+- *Lernzeit:* Sekunden für 1 Mio. Entscheidungen auf einem CPU-Kern.
+
+Aufbau und Varianten (Farbspiel, je 2,5 Mio. Entscheidungen):
+
+| Netz | Verlust | Duell | Lernzeit |
+|---|---|---|---|
+| `v4` | 1,39 / 1,37 / 0,37 | **−19,4** | 190 |
+| `v1` | 1,44 / 1,41 / 0,38 | **−19,0** | 285 |
+| `v2-1024x6` | 1,40 / 1,55 / 0,44 | −20,5 | 578 |
+| `v2`, vier Läufe | 1,49–1,58 / 1,57–1,65 / 0,37–0,44 | −22,4 bis −23,6 | 178 |
+| `v3` | 1,56 / 1,49 / 0,37 | −22,9 | 381 |
+| `v2-value` | 1,56 / 1,61 / 0,47 | −23,4 | 166 |
+| `v2-steps` | 1,52 / 1,62 / 0,45 | −24,4 | 176 |
+| `v2+winner` | 1,54 / 1,50 / 0,43 | −21,6 | 180 |
+| `v2+points` | 1,51 / 1,65 / 0,44 | −22,2 | 175 |
+| `v2+sums` | 1,51 / 1,59 / 0,40 | −22,4 | 176 |
+| `v2+highest` | 1,55 / 1,61 / 0,36 | −23,0 | 176 |
+| `v2+level` | 1,55 / 1,61 / 0,39 | −23,1 | 180 |
+| `v2+suits` | 1,51 / 1,59 / 0,46 | −23,4 | 171 |
+
+- Der Verlauf pro Stich (`v4`) oder als LSTM (`v1`) ist gut 3 Punkte besser als der Verlauf pro Karte. `v4` lernt schneller und ist deshalb das Grundnetz für die Auswahl auf dem PC.
+- Das größere Netz lag trotz der wenigen Daten eher vorn.
+- CBAM, eine Zahl statt Klassen, Drücken in zwei Schritten und jede einzelne Eingabe liegen im Bereich der Zufallsschwankung. Auch fünf Eingaben zusammen brachten bei `v4` nichts (−22,8 gegen −22,2).
+
+| Vergleich | Ergebnis |
+|---|---|
+| Altes gegen neues Netz, gleiche Partien und Lernziele (3,5 Mio.) | `v0` −39,9, `v2` −34,7. `v0` lernt auf der CPU 6-mal langsamer, weil es jede Karte einzeln durchrechnet |
+| Lernziel „verlorene Punkte“ (`v2`, 1,5 Mio.) | ohne −36,8, mit −30,8 |
+| Gewicht von Rangfolge und verlorenen Punkten 3 oder 10 (`v4`, 1,5 Mio.) | −26,0 und −22,2, deshalb 10. Mit 30 kaum besser, aber die Kartenwerte werden ungenau |
+| Ohne Zufallskarten, mit der Hälfte Schüler-Partien (`v2`, 1,5 Mio.) | −30,4 und −29,5 statt −30,8, also kein Unterschied |
+| Grand (1,5 Mio.) | `v4` −23,0 ± 1,2, `v0` −39,0 ± 1,3, `v4` mit fünf Eingaben −23,2 ± 1,2 |
+| Erweitertes altes Netz: Ein älterer Stand lernt 1,2 Mio. Entscheidungen von `models/latest` | unverändert −2,95 ± 0,57, mit Blöcken 512x4 −1,73 ± 0,56, direkt gegeneinander +0,27 ± 0,49. Es verliert also nichts, ein Vorteil ist im Kleinen nicht belegt |
+| Selbstspiel von null, `v4` direkt gegen `v0` | nach 1 Mio. Entscheidungen +11,3 ± 1,2, nach 2 Mio. +5,5 ± 1,1: allein +7,2 ± 1,1, als Gegenspieler −1,8 ± 1,1 |
+
+**Prüfung:** Ein zweiter Agent hat alle Trainingsdaten mit einer eigenen Umsetzung nachgerechnet (34.788 Entscheidungen, keine Abweichung) und kein Leck verdeckter Karten gefunden. Seine Funde bei abgebrochenen und fortgesetzten Läufen sind behoben und durch Tests abgedeckt. Eingaben, legale Karten und Ergebnisse der alten Netze sind in 190.756 Lagen bitgleich geblieben. Der GPU-Code lief auf einem simulierten CUDA-Gerät, die Netze auch mit PyTorch 2.1.2 und dem Windows-Python unter Wine.
+
+**Nicht geprüft:** echte GPU, echtes Windows, Läufe über Stunden. **Eine höhere Spielstärke ist noch nicht gemessen**, die Übertragung soll den Lehrer erst einmal nur erreichen.
