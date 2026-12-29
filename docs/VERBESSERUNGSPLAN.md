@@ -26,7 +26,7 @@ Hinweise für die Cloud-Session: `test_data.py` braucht PyTorch. Der Klon ist fl
 
 **Ausgangsbranch:** `claude/admiring-ritchie-ekbje6` (enthält `bugfixes` plus diesen Plan). `main` ist älter, ihm fehlen die Korrekturen aus `88c9cb4`.
 
-**Stand:** Phase 0 und 1 sind umgesetzt, die Läufe auf dem PC stehen aus. Befehle in der [Anleitung zu Phase 1](ANLEITUNG_PHASE1.md), Ergebnisse und Abweichungen in Anhang D. Die Abschnitte 3.5, 6 und 7 beschreiben die ursprüngliche Planung.
+**Stand:** Phase 0 bis 2 sind umgesetzt. Phase 1 ist auf dem PC für das Farbspiel fertig (D.5), für den Grand noch nicht. Die Läufe zu Phase 2 stehen aus, Befehle in der [Anleitung zu Phase 2](ANLEITUNG_PHASE2.md). Ergebnisse und Abweichungen in Anhang D. Die Abschnitte 3.5 und 6 bis 8.1 beschreiben die ursprüngliche Planung.
 
 ## 2. Empfehlungen, sortiert nach Mehrwert
 
@@ -361,6 +361,12 @@ Fertig bist du, wenn ich nur noch Befehle ausführen muss: Benchmark, Checkpoint
 ultracode: Setze Phase 2 aus docs/VERBESSERUNGSPLAN.md um. Meine Ergebnisse aus Phase 1 stehen in Anhang D. Gleiche Regeln wie in Abschnitt 10.
 ```
 
+**Session 3 (Phase 3), nach den Läufen auf dem PC**
+
+```
+ultracode: Setze Phase 3 aus docs/VERBESSERUNGSPLAN.md um. Meine Ergebnisse aus Phase 2 liegen in docs/ergebnisse, die Umsetzung von Phase 2 steht in D.7. Trage die Ergebnisse zuerst in Anhang D ein und entscheide danach, mit welchem Netz es weitergeht (neues Netz oder erweitertes altes Netz). Gleiche Regeln wie in Abschnitt 10.
+```
+
 ## Anhang D: Verlauf
 
 | Datum | Ergebnis |
@@ -368,6 +374,7 @@ ultracode: Setze Phase 2 aus docs/VERBESSERUNGSPLAN.md um. Meine Ergebnisse aus 
 | 23.12.2026 | Analyse, Plan und Engine-Prototyp |
 | 23.12.2026 | Phase 0 und 1 umgesetzt (A1 bis B6), jedes Paket von einem zweiten Agenten geprüft. Nächster Schritt: Läufe auf dem PC nach der [Anleitung](ANLEITUNG_PHASE1.md) |
 | 28.12.2026 | Läufe auf dem PC für D fertig (D.5). Ausgaben, Drücken und Eingaben aus 8.1 geprüft (D.6) |
+| 29.12.2026 | Phase 2 umgesetzt und in der Cloud im Kleinen erprobt (D.7), Code von einem zweiten Agenten geprüft. Nächster Schritt: Läufe auf dem PC nach der [Anleitung zu Phase 2](ANLEITUNG_PHASE2.md) |
 
 ### D.1 Was es jetzt gibt
 

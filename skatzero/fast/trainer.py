@@ -25,6 +25,7 @@ from skatzero.fast.run import Run
 CHECKPOINTS = 'models/checkpoints'
 MILLION = 1000000
 WARMUP = 500 # Updates without learning if the optimizer state is unknown, otherwise the first steps would be much too large
+RAMP = 2000 # Updates in which the learning rate rises after adding new blocks, they would change the network very quickly otherwise
 
 
 class FastTrainer(Run):
@@ -108,10 +109,10 @@ class FastTrainer(Run):
         self.optimizers = None
         self.frames = self.start_frames = 0
         self.seconds = 0 # Training time
-        self.warmup = 0
+        self.warmup = self.ramp = 0 # Updates that are left
         self.stats = {f'{key}_{p}': 0 for key in ('mean_episode_return', 'loss') for p in range(3)} # Same keys as the old trainer
         self.ema_nets = None
-        self.options = {'--init': init, '--coach': coach, '--beta': beta, '--ema': ema, '--lr-decay': decay_frames, '--grow': grow} # Must not change when continuing
+        self.options = {'--init': init, '--coach': coach, '--beta': beta, '--ema': ema, '--lr-decay': decay_frames, '--grow': grow and f'{grow[0]}x{grow[1]}'} # Must not change when continuing
         self.load(init, alpha, momentum, epsilon)
         self.end_frames = self.start_frames + frames * MILLION
         self.forward = [torch.compile(net) if compile else net for net in self.nets]
@@ -141,13 +142,14 @@ class FastTrainer(Run):
             weights = [net.state_dict() for net in load_nets(init, self.gametype)]
         else:
             weights = [net.state_dict() for net in self.nets] # Random
-        size = DMCNetGrown.get_size(weights[0])
-        is_growing = self.grow is not None and size is None
-        if self.grow is not None and size not in (None, self.grow):
-            raise ValueError(f'The networks of {path or init} already have additional blocks: {size[0]}x{size[1]}')
-        for agent, state_shape, agent_weights in zip(self.model.get_agents(), self.state_shape, weights):
-            if size or self.grow:
-                agent.net = DMCNetGrown(state_shape, agent.action_shape, width=(size or self.grow)[0], blocks=(size or self.grow)[1])
+        sizes = [DMCNetGrown.get_size(agent_weights) for agent_weights in weights]
+        is_growing = self.grow is not None and not any(sizes)
+        if self.grow is not None and not is_growing and set(sizes) != {self.grow}:
+            raise ValueError(f'The networks of {path or init} already have additional blocks: {", ".join(f"{size[0]}x{size[1]}" if size else "none" for size in sizes)}')
+        for agent, state_shape, agent_weights, size in zip(self.model.get_agents(), self.state_shape, weights, sizes):
+            size = size or self.grow
+            if size:
+                agent.net = DMCNetGrown(state_shape, agent.action_shape, width=size[0], blocks=size[1])
             agent.load_state_dict({**agent.state_dict(), **agent_weights} if is_growing else agent_weights)
             agent.net.to(self.device)
         self.optimizers = create_optimizers(3, self.learning_rate, momentum, epsilon, alpha, self.model)
@@ -156,6 +158,7 @@ class FastTrainer(Run):
                 optimizer_state['param_groups'][0]['params'] = optimizer.state_dict()['param_groups'][0]['params']
             optimizer.load_state_dict(optimizer_state)
         self.warmup = WARMUP if is_growing else state.get('warmup', 0 if state or not init else WARMUP)
+        self.ramp = RAMP if is_growing else state.get('ramp', 0)
         self.frames = state.get('frames', 0)
         self.stats.update(state.get('stats', {}))
         if self.coach is not None:
@@ -208,6 +211,7 @@ class FastTrainer(Run):
             'start_frames': self.start_frames,
             'seconds': self.seconds,
             'warmup': self.warmup,
+            'ramp': self.ramp,
             'coach': self.coach.state_dict() if self.coach is not None else None,
             'ema_state_dict': [net.state_dict() for net in self.ema_nets] if self.ema else None,
         }, os.path.join(self.folder, 'model.tar'))
@@ -311,6 +315,7 @@ class FastTrainer(Run):
         """ Constant, falls at the end of the run in the form of a cosine """
         rest = min((self.end_frames - self.frames) / self.decay_frames, 1) if self.decay_frames else 1
         learning_rate = self.learning_rate_end + (self.learning_rate - self.learning_rate_end) * (1 - math.cos(math.pi * rest)) / 2
+        learning_rate *= 1 - self.ramp / RAMP
         if self.warmup > 0:
             learning_rate = 0
         for optimizer in self.optimizers:
@@ -335,7 +340,10 @@ class FastTrainer(Run):
         stats = {'learning_rate': learning_rate, 'beta': 0, 'kept': 1, 'coach_loss': 0}
         for position in range(3):
             stats[f'loss_{position}'], updates = self.learn(position, *data[position])
-        self.warmup = max(self.warmup - updates, 0)
+        if self.warmup > 0:
+            self.warmup = max(self.warmup - updates, 0)
+        else:
+            self.ramp = max(self.ramp - updates, 0)
         rewards = games.rewards(is_training=True)
         won = rewards > 0
         everything = torch.ones_like(won) if unfiltered is None else unfiltered

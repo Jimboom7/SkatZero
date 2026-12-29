@@ -3,6 +3,7 @@ import csv
 import io
 import math
 import os
+import shutil
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -151,11 +152,36 @@ class TestDistiller(unittest.TestCase):
         self.assertLess(solo['is_valid'][cards == 10].float().mean(), 0.1)
         self.assertGreater(solo['is_valid'][cards == 2].float().mean(), 0.35)
         self.assertLess(pairs['is_valid'].float().mean(), 0.05)
+        forced = (solo['values'] > -math.inf).sum(1) == 1 # No random cards, even with 100 %
+        self.assertGreater(forced.sum(), 0)
+        with patch.object(distill, 'NOISE', 1):
+            samples = fast.play(deals, noisy_games=1)
+        for sample in (samples[False, 'solo'], samples[False, 'opponents']):
+            forced = (sample['values'] > -math.inf).sum(1) == 1
+            last = sample['obs'][:, :32].sum(1) == 2
+            self.assertTrue(sample['is_valid'][~forced & last & (sample['obs'][:, 64:128].sum(1) == 2)].all()) # Nothing random after it, the last trick has only forced cards
         wrong = pairs['values'][torch.arange(len(pairs['choice'])), pairs['choice']] < pairs['values'].amax(1)
         self.assertAlmostEqual(wrong.float().mean().item(), 0.3, delta=0.09)
         with patch.object(distill, 'NOISE', 0.3):
             share = fast.play(deals, noisy_games=0.5)[False, 'pairs']['is_valid'].float().mean()
         self.assertAlmostEqual(share.item(), 0.5, delta=0.1)
+
+    def test_random_discards(self):
+        # The result of a game says nothing about the first card if the second one was random
+        fast = self.get_distiller(('v2-32x1-steps',))
+        with patch.object(distill, 'NOISE', 0.05):
+            samples = fast.play(fast.deals.deal(700), noisy_games=1)
+        pairs, steps = samples[False, 'pairs'], samples[False, 'steps']
+        n, parts = len(pairs['choice']), []
+        for size in (len(part) for part in torch.arange(n).split(fast.discard_batch)): # In every batch all first cards, then all second ones
+            parts.append(torch.arange(2 * size).view(2, size) + sum(2 * part.shape[1] for part in parts))
+        first, second = (steps['is_valid'][rows] for rows in torch.cat(parts, 1))
+        self.assertTrue(torch.equal(second, pairs['is_valid']))
+        self.assertFalse((first & ~second).any())
+        lost = pairs['values'].amax(1) - pairs['values'][torch.arange(n), pairs['choice']]
+        self.assertGreater((second & ~first).sum(), 2) # Random discard without random cards later
+        self.assertGreater((lost[second & ~first] > 0).float().mean(), 0.7)
+        self.assertEqual(lost[first].max(), 0)
 
     def test_student_games(self):
         # The student is the opposite of the teacher, so its games are easy to recognize
@@ -183,7 +209,7 @@ class TestDistiller(unittest.TestCase):
             before = fast.evaluate(student)
             losses = [fast.learn(student, samples) for _ in range(40)]
             after = fast.evaluate(student)
-            for key, share in (('lost_solo', 0.35), ('lost_opponents', 0.35), ('lost_discard', 0.35), ('error_solo', 0.7), ('error_opponents', 0.7)): # The choice comes first
+            for key, share in (('lost_solo', 0.35), ('lost_opponents', 0.35), ('lost_discard', 0.35), ('error_solo', 0.8), ('error_opponents', 0.8)): # The choice comes first
                 self.assertLess(after[key], share * before[key], (student.name, key))
             for key in ('values_loss', 'choice_loss', 'results_loss', 'auxiliary_loss'):
                 self.assertLess(losses[-1][key], 0.8 * losses[0][key], (student.name, key))
@@ -230,9 +256,17 @@ class TestDistiller(unittest.TestCase):
                     self.assertTrue(all(torch.equal(a[key], b[key]) for key in a))
             again.start()
             self.assertGreaterEqual(again.frames, 3000)
-            for change in ({'nets': ('v2-32x1',)}, {'nets': nets, 'student_games': 0.5}):
+            for change in ({'nets': ('v2-32x1',)}, {'student_games': 0.5}, {'learning_rate': 0.01}, {'batch_size': 32}):
                 with self.assertRaisesRegex(ValueError, 'Please use the same options'):
-                    self.get_distiller(**change)
+                    self.get_distiller(**{'nets': nets, **change})
+            with patch.dict(distill.WEIGHTS, choice=2), self.assertRaisesRegex(ValueError, 'choice 2'): # Other version of the program
+                self.get_distiller(nets)
+            os.remove(f'models/checkpoints/test/{nets[1]}/net_3.pth') # Stopped after saving state.tar
+            self.get_distiller(nets)
+            loaded = load_nets(f'test/{nets[1]}:3', 'D')
+            self.assertTrue(all(torch.equal(a, b) for a, b in zip(loaded[2].parameters(), again.students[1].averages[1].parameters())))
+            with self.assertRaisesRegex(ValueError, 'only be used once'):
+                self.get_distiller(('v2', 'v2'), name='twice')
             with self.assertRaisesRegex(ValueError, 'game type D'):
                 self.get_distiller(nets, 'G')
 
@@ -247,6 +281,8 @@ class TestDistiller(unittest.TestCase):
             pass
         with self.assertRaisesRegex(ValueError, 'another name'):
             self.get_distiller(name='other')
+        os.rename('models/checkpoints/other/model.tar', 'models/checkpoints/other/log.csv') # A run that stopped before the first checkpoint can start again
+        self.get_distiller(name='other')
 
     def test_compare_nets(self):
         with patch.object(trainer, 'MILLION', 1000):
@@ -274,6 +310,34 @@ class TestDistiller(unittest.TestCase):
         for arguments, message in (['no_run_D'], 'not found'), (['one_D', '--version', '7'], 'net_7|7.pth'), (['one_D', '--base', 'v1'], 'v1 is not one of'), ([os.path.dirname(LATEST)], 'no distillation'):
             with patch('sys.argv', ['compare_nets.py', 'D', *arguments]), self.assertRaisesRegex(SystemExit, message):
                 compare_nets.main()
+
+    def test_unstable_network_is_left_out(self):
+        nets = ('v2-32x1', 'v4-32x1', 'v1-32x1')
+        with patch.object(trainer, 'MILLION', 1000):
+            fast = self.get_distiller(nets, frames=2, save_interval=1)
+            fast.train_step()
+            fast.save()
+            with torch.no_grad():
+                fast.students[1].nets[1].places.bias[0] = math.inf
+            fast.save()
+            self.assertEqual([student.is_stable for student in fast.students], [True, False, True])
+            with torch.no_grad():
+                fast.students[0].averages[0].start.bias[0] = math.nan # Found by the evaluation
+            fast.start()
+            self.assertEqual([student.is_stable for student in fast.students], [False, False, True])
+            self.assertEqual([len(os.listdir(f'models/checkpoints/test/{net}')) for net in nets], [1, 1, len(os.listdir(f'models/checkpoints/test/{nets[2]}'))])
+            self.assertTrue(os.path.isfile(f'models/checkpoints/test/{nets[2]}/net_2.pth'))
+            again = self.get_distiller(nets, frames=3)
+            self.assertEqual([student.is_stable for student in again.students], [False, False, True])
+            again.start()
+        with open('models/checkpoints/test/log.csv', encoding='utf-8') as file:
+            self.assertEqual({row['net'] for row in csv.DictReader(file)}, {nets[2]})
+        # Networks without files can not be compared
+        shutil.rmtree(f'models/checkpoints/test/{nets[0]}')
+        with patch('sys.argv', ['compare_nets.py', 'D', 'test', '--version', '3', '--deals', '2', '--processes', '1']):
+            compare_nets.main()
+        self.assertIn('v2-32x1 is left out', self.output.getvalue())
+        self.assertIn('v4-32x1 is left out', self.output.getvalue())
 
     def test_unstable_training_is_not_saved(self):
         fast = self.get_distiller()

@@ -26,6 +26,7 @@ class Run:
     """
     stop = False # Ctrl+C
     log_interval = 30 # Seconds
+    length_option = '--frames'
 
     def write_rows(self, rows):
         """ Appends the rows (dicts) to log.csv """
@@ -60,7 +61,7 @@ class Run:
 
     def start(self):
         if self.frames >= self.end_frames:
-            print('This run is already finished. Use more frames to continue it.')
+            print(f'This run is already finished. A higher number of {self.length_option} continues it.')
             return
         old_handler = signal.signal(signal.SIGINT, self.request_stop)
         history, last_log, last_frames, is_last = [], time.perf_counter(), self.frames, False

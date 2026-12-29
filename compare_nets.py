@@ -34,6 +34,19 @@ def read_run(name):
             values = {row['net']: row for row in csv.DictReader(file)}
     return options['--nets'], options['--teacher'], values
 
+def check_nets(gametype, sources):
+    """ sources: {net: source}. Returns the final names (last -> 200), a network without files is left out: Its training was not stable """
+    result, message = {}, ''
+    for net, source in sources.items():
+        try:
+            result[net] = check_sources(gametype, source)[0]
+        except FileNotFoundError as error:
+            message = str(error)
+            print(f'{net} is left out: {message}')
+    if not result:
+        raise FileNotFoundError(message)
+    return result
+
 def get_table(results, base=None):
     """
     results: {net: results of all deals, see duel}. Returns {net: mean and standard error of the values}, the best one first.
@@ -83,19 +96,22 @@ def main():
             nets, teacher, log = read_run(args.name)
             if args.base and args.base not in nets:
                 raise ValueError(f'{args.base} is not one of the networks {" ".join(nets)}')
-            against = args.against or teacher[-1]
-            sources = [f'{args.name}{f"/{net}" if len(nets) > 1 else ""}:{args.version}' for net in nets]
-            sources = [check_sources(args.gametype, source, against, None)[0] for source in sources]
+            sources = {net: f'{args.name}{f"/{net}" if len(nets) > 1 else ""}:{args.version}' for net in nets}
+            against = check_sources(args.gametype, args.against or teacher[-1])[0]
+            sources = check_nets(args.gametype, sources)
         except (OSError, ValueError) as error:
             raise SystemExit(f'Error: {error}') from None
         chunks = get_chunks(args.gametype, args.deals)
-        table = get_table({net: run_duel(args.gametype, source, against, chunks, processes=args.processes) for net, source in zip(nets, sources)}, args.base)
+        table = get_table({net: run_duel(args.gametype, source, against, chunks, processes=args.processes) for net, source in sources.items()}, args.base)
     except KeyboardInterrupt:
         raise SystemExit('Stopped') from None
     print_table(table, log, against, args.deals)
     file = f'testresults/{os.path.basename(os.path.normpath(args.name))}.csv'
-    save_table(table, log, file)
-    print(f'Saved in {file}')
+    try:
+        save_table(table, log, file)
+        print(f'Saved in {file}')
+    except OSError as error: # E.g. opened in Excel
+        print(f'{file} NOT saved: {error}')
 
 if __name__ == '__main__':
     main()

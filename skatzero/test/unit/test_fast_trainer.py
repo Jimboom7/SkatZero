@@ -3,6 +3,7 @@ import csv
 import io
 import math
 import os
+import shutil
 import signal
 import tempfile
 import threading
@@ -13,6 +14,7 @@ from unittest.mock import patch
 import numpy as np
 import torch
 
+from skatzero.dmc.neural_net import DMCNetGrown
 from skatzero.dmc.trainer import learn
 from skatzero.env.feature_transformations import convert_card_to_action_id, get_card_encoding
 from skatzero.env.skat import SkatEnv
@@ -21,7 +23,7 @@ from skatzero.evaluation.simulation import load_model
 from skatzero.evaluation.vec_engine import CARDS, deal_cards
 from skatzero.fast import trainer
 from skatzero.fast.coach import Coach
-from skatzero.fast.trainer import MILLION, WARMUP, FastTrainer
+from skatzero.fast.trainer import MILLION, RAMP, WARMUP, FastTrainer
 
 LATEST = os.path.abspath('models/latest')
 
@@ -271,13 +273,16 @@ class TestRuns(TrainerTest):
             grown.warmup = 1
             grown.train_step()
             self.assertGreater(len(grown.optimizers[0].state_dict()['state']), 14) # Also for the new blocks
-            grown.warmup = 0
+            self.assertEqual((grown.warmup, grown.ramp, grown.set_learning_rate()), (0, RAMP, 0)) # The learning rate rises slowly
+            grown.ramp = RAMP // 4
+            self.assertAlmostEqual(grown.set_learning_rate(), 0.75e-4)
             grown.train_step()
+            self.assertEqual(grown.ramp, RAMP // 4 - 1)
             self.assertTrue(all(not torch.equal(a, b) for a, b in zip(start[-2:], list(grown.nets[0].parameters())[-2:])))
             grown.save()
             again = self.get_trainer(name=f'grown_{ema}', ema=ema, grow=(32, 2), **options)
             self.assertTrue(all(same_weights(a, b) for a, b in zip(grown.nets, again.nets)))
-            self.assertEqual(again.warmup, 0)
+            self.assertEqual((again.warmup, again.ramp), (0, RAMP // 4 - 1))
             with self.assertRaisesRegex(ValueError, 'Please use the same options'):
                 self.get_trainer(name=f'grown_{ema}', ema=ema, **options)
             # Other runs take over the blocks, they work in the duel like all other networks
@@ -285,6 +290,14 @@ class TestRuns(TrainerTest):
             self.assertTrue(same_weights(other.nets[2], grown.nets[2]))
             with self.assertRaisesRegex(ValueError, 'already have additional blocks: 32x2'):
                 self.get_trainer(name=f'wrong_{ema}', init=f'grown_{ema}', grow=(64, 2), **options)
+            # Grown soloplayer, old opponents
+            os.makedirs(f'models/checkpoints/mixed_{ema}')
+            for p in range(3):
+                shutil.copy(f'models/checkpoints/grown_{ema}/0_0.pth' if p == 0 else f'{LATEST}/D_{p}.pth', f'models/checkpoints/mixed_{ema}/{p}_5.pth')
+            mixed = self.get_trainer(name=f'from_mixed_{ema}', init=f'mixed_{ema}:5', **options)
+            self.assertEqual([DMCNetGrown.get_size(net.state_dict()) for net in mixed.nets], [(32, 2), None, None])
+            with self.assertRaisesRegex(ValueError, 'blocks: 32x2, none, none'):
+                self.get_trainer(name=f'wrong_{ema}', init=f'mixed_{ema}:5', grow=(32, 2), **options)
             rewards = duel('D', f'grown_{ema}:first', f'grown_{ema}:last', [range(100, 103)])
             self.assertEqual(rewards.shape, (3, 3))
         fast.options.pop('--grow') # Run of an older version of the trainer

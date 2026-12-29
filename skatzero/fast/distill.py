@@ -37,17 +37,18 @@ class Student:
         self.optimizers = [torch.optim.AdamW(net.parameters(), lr=learning_rate, fused=device.type == 'cuda') for net in self.nets]
         self.updates = [0, 0]
         self.seconds = 0 # Only learning
+        self.is_stable = True
 
     def get_parts(self):
         return [*self.nets, *self.averages, *self.optimizers]
 
     def state_dict(self):
-        return {'parts': [part.state_dict() for part in self.get_parts()], 'updates': self.updates, 'seconds': self.seconds}
+        return {'parts': [part.state_dict() for part in self.get_parts()], 'updates': self.updates, 'seconds': self.seconds, 'is_stable': self.is_stable}
 
     def load_state_dict(self, state):
         for part, part_state in zip(self.get_parts(), state['parts']):
             part.load_state_dict(part_state)
-        self.updates, self.seconds = state['updates'], state['seconds']
+        self.updates, self.seconds, self.is_stable = state['updates'], state['seconds'], state['is_stable']
 
 
 class Distiller(Run):
@@ -65,6 +66,7 @@ class Distiller(Run):
         save_interval (int): Million decisions between two checkpoints
     """
     log_interval = 60
+    length_option = '--decisions'
 
     def __init__(
         self,
@@ -84,6 +86,8 @@ class Distiller(Run):
         seed=None
     ):
         check_name(name, gametype)
+        if len(set(nets)) < len(nets):
+            raise ValueError('Every network can only be used once')
         self.gametype = gametype
         self.folder = os.path.join(trainer.CHECKPOINTS, name)
         self.student_games = student_games
@@ -102,7 +106,8 @@ class Distiller(Run):
         self.students = [Student(gametype, net, self.device, learning_rate) for net in nets]
         self.orders = sorted({student.nets[0].unique_suits for student in self.students}) # Of the suits
         self.has_steps = any(not student.nets[0].options.has_pairs for student in self.students)
-        self.options = {'--teacher': teacher, '--nets': list(nets), '--student-games': [student_games]} # Must not change when continuing
+        self.options = {'--teacher': teacher, '--nets': list(nets), '--student-games': [student_games], '--learning-rate': [learning_rate], '--batch-size': [batch_size],
+                        'losses': [f'{key} {value}' for key, value in WEIGHTS.items()]} # Must not change when continuing
         self.rewards = torch.tensor([get_result_rewards(gametype, is_hand) for is_hand in (0, 1)], device=self.device)
         self.frames = self.seconds = 0
         self.end_frames = frames * trainer.MILLION
@@ -123,7 +128,7 @@ class Distiller(Run):
     def load(self):
         path = os.path.join(self.folder, 'state.tar')
         if not os.path.isfile(path):
-            if os.path.isdir(self.folder) and os.listdir(self.folder):
+            if os.path.isdir(self.folder) and set(os.listdir(self.folder)) - {'log.csv', 'state.tar.tmp'}: # These are left if a run stops before the first checkpoint
                 raise ValueError(f'{self.folder} already exists, but does not belong to a distillation. Please use another name')
             print(f'New run in {self.folder}')
             os.makedirs(self.folder, exist_ok=True)
@@ -138,18 +143,34 @@ class Distiller(Run):
         self.frames, self.seconds = state['frames'], state['seconds']
         for student, student_state in zip(self.students, state['students']):
             student.load_state_dict(student_state)
+        self.save_networks(is_overwriting=False) # Missing if the program was stopped after saving state.tar
         print(f'Continuing the run in {self.folder} at {self.frames / trainer.MILLION:.1f} million decisions')
 
     @torch.no_grad()
     def save(self):
-        for student in self.students:
+        for student in self.get_stable_students():
             if not all(weights.isfinite().all() for net in student.nets + student.averages for weights in net.parameters()):
-                raise FloatingPointError(f'{student.name} contains numbers that are not finite, so nothing is saved')
+                self.leave_out(student)
         save_checkpoint({'gametype': self.gametype, 'options': self.options, 'frames': self.frames, 'seconds': self.seconds,
                          'students': [student.state_dict() for student in self.students]}, os.path.join(self.folder, 'state.tar'))
-        for student in self.students:
-            os.makedirs(self.get_folder(student), exist_ok=True)
-            save_nets(os.path.join(self.get_folder(student), f'net_{self.frames // trainer.MILLION}.pth'), self.gametype, student.name, student.averages)
+        self.save_networks(is_overwriting=True)
+
+    def save_networks(self, is_overwriting):
+        for student in self.get_stable_students():
+            path = os.path.join(self.get_folder(student), f'net_{self.frames // trainer.MILLION}.pth')
+            if is_overwriting or not os.path.isfile(path):
+                os.makedirs(self.get_folder(student), exist_ok=True)
+                save_nets(path, self.gametype, student.name, student.averages)
+
+    def get_stable_students(self):
+        return [student for student in self.students if student.is_stable]
+
+    def leave_out(self, student):
+        """ The training of this network is not stable anymore, the other ones go on """
+        if len(self.get_stable_students()) == 1:
+            raise FloatingPointError(f'The training of {student.name} is not stable anymore, the last checkpoint was not changed')
+        student.is_stable = False
+        print(f'{student.name} is not stable anymore and is left out', flush=True)
 
     # Games of the teacher
 
@@ -167,12 +188,12 @@ class Distiller(Run):
         games = Games(self.gametype, deals)
         n, rows = games.n, games.rows
         noise = (torch.rand(n, device=self.device) < noisy_games) * NOISE
-        last_random = torch.full((n,), -1, device=self.device) # Number of the last random card
+        last_random = torch.full((n,), -2, device=self.device) # Number of the last random card, -1: discard
         by_student = torch.rand((n, 2), device=self.device) < (0 if student is None else self.student_games) # Soloplayer, opponents
         gets_card = torch.zeros((n, 32), dtype=torch.bool, device=self.device) # Soloplayer
         samples = {(order, kind): [] for order in self.orders for kind in ('solo', 'opponents', 'pairs', 'steps')}
 
-        def add(kind, decisions, values, choice):
+        def add(kind, decisions, values, choice, step_nr):
             """ values and choice belong to the options """
             idx, order_rows = decisions.idx, torch.arange(len(decisions.idx), device=self.device)
             is_open = ~games.played[idx].any(1)
@@ -181,7 +202,6 @@ class Distiller(Run):
             places = get_places(games, idx, decisions.player)
             for order in self.orders:
                 (obs, history, extra), positions, options = decisions.get_inputs(order)
-                step_nr = -1 if decisions.discard else games.step_nr
                 sample = {'obs': obs, 'history': history, 'extra': extra, 'idx': idx, 'step': torch.full_like(idx, step_nr), 'positions': positions,
                           'places': torch.zeros_like(places).scatter_(1, positions, places), 'is_open': torch.zeros_like(is_open).scatter_(1, positions, is_open)}
                 if kind == 'pairs':
@@ -198,16 +218,17 @@ class Distiller(Run):
             if chosen.any():
                 cards[chosen] = choose_discard(games, idx[chosen], student.averages[0], self.amp)
             is_random = torch.rand(len(idx), device=self.device) < noise[idx]
+            last_random[idx[is_random]] = -1
             cards = torch.where(is_random[:, None], decisions.options[batch_rows, torch.randint(66, (len(idx),), device=self.device)], cards)
-            add('pairs', decisions, values, (decisions.options == cards.sort(1)[0][:, None]).all(2).int().argmax(1))
+            add('pairs', decisions, values, (decisions.options == cards.sort(1)[0][:, None]).all(2).int().argmax(1), -1)
             if self.has_steps:
                 table = torch.full((len(idx), 32, 32), -math.inf, device=self.device) # Values of all pairs in both orders
                 first, second = decisions.options.unbind(2)
                 table[batch_rows[:, None], first, second] = table[batch_rows[:, None], second, first] = values
                 cards = torch.where(torch.rand((len(idx), 1), device=self.device) < 0.5, cards, cards.flip(1))
-                add('steps', get_card_decisions(games, idx, 0, games.hands[idx, 0], discard=True), table.amax(2), cards[:, 0]) # With the best second card
+                add('steps', get_card_decisions(games, idx, 0, games.hands[idx, 0], discard=True), table.amax(2), cards[:, 0], -2) # With the best second card
                 games.discard(idx, cards[:, :1])
-                add('steps', get_card_decisions(games, idx, 0, games.hands[idx, 0], discard=True), table[batch_rows, cards[:, 0]], cards[:, 1])
+                add('steps', get_card_decisions(games, idx, 0, games.hands[idx, 0], discard=True), table[batch_rows, cards[:, 0]], cards[:, 1], -1)
                 games.discard(idx, cards[:, 1:])
             else:
                 games.discard(idx, cards)
@@ -230,10 +251,10 @@ class Distiller(Run):
                 chosen = by_student[idx, int(player > 0)]
                 if chosen.any():
                     choice[chosen] = decisions.select(chosen).rate(student.averages[int(player > 0)], self.amp).argmax(1)
-                is_random = torch.rand(len(idx), device=self.device) < noise[idx]
+                is_random = (torch.rand(len(idx), device=self.device) < noise[idx]) & (legal[idx].sum(1) > 1)
                 choice = torch.where(is_random, (torch.rand(legal[idx].shape, device=self.device) + legal[idx]).argmax(1), choice)
                 last_random[idx[is_random]] = step_nr
-                add('opponents' if player else 'solo', decisions, values, choice)
+                add('opponents' if player else 'solo', decisions, values, choice, step_nr)
                 cards[idx] = choice
             games.step(cards)
             if games.step_nr % 3 == 0:
@@ -271,12 +292,8 @@ class Distiller(Run):
         """
         with torch.autocast(self.device.type, torch.bfloat16, enabled=self.amp):
             state = net.encode((sample['obs'], sample['history'], sample['extra']))
-            legal = sample['values'] > -math.inf
-            outputs = net.rate_pairs(state, sample['options']) if 'options' in sample else net.rate_cards(state, legal)
-            has_auxiliary = hasattr(net, 'places') # Not in the old networks
-            if has_auxiliary:
-                places, sides = net.places(state).float().view(-1, 3, 32), net.sides(state).float()
-        outputs = outputs.float()
+        legal = sample['values'] > -math.inf
+        outputs = net.rate_pairs(state, sample['options']) if 'options' in sample else net.rate_cards(state, legal)
         points = net.get_points(outputs, sample['blind_hand'])
         target = sample['values'].masked_fill(~legal, 0)
         losses = {'values': (F.smooth_l1_loss(points / ERROR, target / ERROR, reduction='none') * legal).sum(1) / legal.sum(1)}
@@ -296,7 +313,8 @@ class Distiller(Run):
         losses['results'] = loss * sample['is_valid']
 
         losses['auxiliary'] = torch.zeros_like(loss)
-        if has_auxiliary:
+        if hasattr(net, 'places'): # Not in the old networks
+            places, sides = net.places(state).view(-1, 3, 32), net.sides(state)
             is_hidden = sample['places'] < 3
             loss = F.cross_entropy(places, sample['places'].clamp(max=2).long(), reduction='none') * is_hidden
             losses['auxiliary'] = loss.sum(1) / is_hidden.sum(1).clamp(min=1)
@@ -340,12 +358,13 @@ class Distiller(Run):
         """ The teacher plays a batch of games, all networks learn from it """
         learning_rate, student = self.set_learning_rate(), None
         if self.student_games and self.frames >= self.end_frames / 2:
-            student = self.students[int(torch.rand(1) * len(self.students))]
+            students = self.get_stable_students()
+            student = students[int(torch.rand(1) * len(students))]
         samples = self.play(self.deals.deal(self.num_games), student=student)
-        stats = []
-        for student in self.students:
+        stats = {}
+        for student in self.get_stable_students():
             start = time.perf_counter()
-            stats.append({'learning_rate': learning_rate, **self.learn(student, samples)})
+            stats[student.name] = {'learning_rate': learning_rate, **self.learn(student, samples)}
             if self.device.type == 'cuda':
                 torch.cuda.synchronize()
             student.seconds += time.perf_counter() - start
@@ -369,8 +388,8 @@ class Distiller(Run):
                 rows, target = torch.arange(len(part['choice']), device=self.device), part['values']
                 legal = target > -math.inf
                 with torch.autocast(self.device.type, torch.bfloat16, enabled=self.amp):
-                    outputs = net.rate_cards(net.encode((part['obs'], part['history'], part['extra'])), legal)
-                points = net.get_points(outputs.float(), part['blind_hand']).masked_fill(~legal, -math.inf)
+                    state = net.encode((part['obs'], part['history'], part['extra']))
+                points = net.get_points(net.rate_cards(state, legal), part['blind_hand']).masked_fill(~legal, -math.inf)
                 reward = self.get_rewards(part) * (1 if net.is_solo else -1)
                 parts.append(torch.stack((target.amax(1) - target[rows, points.argmax(1)], (points - target).nan_to_num(0).square().sum(1) / legal.sum(1),
                                           (points[rows, part['choice']] - reward) ** 2)))
@@ -388,13 +407,14 @@ class Distiller(Run):
         print(f'{self.frames / trainer.MILLION:.1f} of {self.end_frames // trainer.MILLION} million decisions, {speed:,.0f} per second, '
               f'{max(left, 0) / 3600:.1f} hours left', flush=True)
         rows = []
-        for i, student in enumerate(self.students):
+        for student in self.get_stable_students():
             row = {'million_decisions': round(self.frames / trainer.MILLION, 2), 'seconds': round(self.seconds), 'net': student.name}
-            for key in history[0][i]:
-                row[key] = float(sum(float(stats[i][key]) for stats in history) / len(history))
+            for key in history[0][student.name]:
+                row[key] = float(sum(float(stats[student.name][key]) for stats in history) / len(history))
             row.update(self.evaluate(student), learning_seconds=student.seconds / self.frames * trainer.MILLION)
             if not all(math.isfinite(value) for key, value in row.items() if key != 'net'):
-                raise FloatingPointError(f'The training is not stable anymore, the last checkpoint was not changed: {row}')
+                self.leave_out(student)
+                continue
             rows.append(row)
             print(f'   {student.name:20} lost points: soloplayer {row["lost_solo"]:.2f}, opponents {row["lost_opponents"]:.2f}, discard {row["lost_discard"]:.2f} | '
                   f'error {row["error_solo"]:.1f}, {row["error_opponents"]:.1f} | result {row["result_solo"]:.2f}, {row["result_opponents"]:.2f} | '

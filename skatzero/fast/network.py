@@ -135,7 +135,7 @@ class SkatNet(nn.Module):
             parts.append(F.relu(self.tricks(history)).flatten(1))
         if self.has_grid:
             parts.append(self.grid(torch.cat((obs[:, :320].view(-1, 10, 32), planes), 1).view(-1, 26, 4, 8)))
-        return self.blocks(self.start(torch.cat(parts, 1)))
+        return self.blocks(self.start(torch.cat(parts, 1))).float() # The output layers are exact, half precision would change some close decisions
 
     @staticmethod
     def get_card_history(history):
@@ -179,10 +179,10 @@ class OldNet(nn.Module):
         obs, history, extra = inputs
         result = torch.zeros(legal.shape, device=obs.device)
         for i, net in enumerate(self.nets):
-            rows, columns = (legal & (self.is_solo | (extra[:, :1] == i))).nonzero(as_tuple=True)
-            with torch.autocast(obs.device.type, enabled=False):
-                values = net.action_values(obs.float(), history.float(), rows, *options[rows, columns].unbind(1))
-            result = result.index_put((rows, columns), values * self.factor)
+            states = (self.is_solo | (extra[:, 0] == i)).nonzero()[:, 0]
+            rows, columns = legal[states].nonzero(as_tuple=True)
+            values = net.action_values(obs[states].float(), history[states].float(), rows, *options[states[rows], columns].unbind(1))
+            result = result.index_put((states[rows], columns), values * self.factor)
         return result[..., None]
 
     def rate_cards(self, inputs, legal):

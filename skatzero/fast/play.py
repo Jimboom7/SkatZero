@@ -37,12 +37,12 @@ class Decisions:
         inputs, _, options = self.get_inputs(net.unique_suits)
         with torch.autocast(values.device.type, torch.bfloat16, enabled=amp):
             state = net.encode(inputs)
-            if options.shape[2] == 2:
-                outputs = net.rate_pairs(state, options)
-            else:
-                legal = torch.zeros((len(options), 32), dtype=torch.bool, device=values.device).scatter_(1, options[..., 0], self.legal)
-                outputs = net.rate_cards(state, legal).gather(1, options.expand(-1, -1, net.outputs))
-        points = net.get_points(outputs.float(), self.games.blind_hand[self.idx])
+        if options.shape[2] == 2:
+            outputs = net.rate_pairs(state, options)
+        else:
+            legal = torch.zeros((len(options), 32), dtype=torch.bool, device=values.device).scatter_(1, options[..., 0], self.legal)
+            outputs = net.rate_cards(state, legal).gather(1, options.expand(-1, -1, net.outputs))
+        points = net.get_points(outputs, self.games.blind_hand[self.idx])
         return torch.where(self.legal, points if self.player == 0 else points / 4, values)
 
 

@@ -27,7 +27,7 @@ import numpy as np
 import torch
 
 from skatzero.evaluation.simulation import read_dealers_from_log
-from skatzero.evaluation.vec_engine import choose_discards, convert_deal, deal_cards, knows_discard, load_nets, play_games, resolve_source, stack_deals
+from skatzero.evaluation.vec_engine import choose_discards, convert_deal, deal_cards, is_new, knows_discard, load_nets, play_games, resolve_source, stack_deals
 from skatzero.game.player import Player
 from skatzero.game.round import Round
 from skatzero.game.utils import init_32_deck
@@ -66,7 +66,9 @@ def read_iss_deals(gametype, n):
 def check_sources(gametype, *sources):
     """ Final names of the models (last -> 17200). Raises an error if a file is missing or broken """
     sources = [resolve_source(source) if source else None for source in sources]
-    load_models(gametype, sources)
+    nets = [net for model in load_models(gametype, sources) if model for net in model]
+    if any(is_new(net) for net in nets) and not all(isinstance(net, torch.nn.Module) for net in nets):
+        raise ValueError('The new networks can not play against .onnx files')
     return sources
 
 def load_models(gametype, sources):
