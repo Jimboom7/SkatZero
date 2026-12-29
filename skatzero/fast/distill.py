@@ -76,7 +76,7 @@ class Distiller(Run):
         student_games=0,
         num_games=8192,
         test_games=4096,
-        batch_size=4096,
+        batch_size=2048,
         learning_rate=0.001,
         amp=True,
         save_interval=50,
@@ -400,6 +400,8 @@ class Distiller(Run):
                   f'error {row["error_solo"]:.1f}, {row["error_opponents"]:.1f} | result {row["result_solo"]:.2f}, {row["result_opponents"]:.2f} | '
                   f'{row["learning_seconds"]:.1f} s per million', flush=True)
         self.write_rows(rows)
+        if self.seconds > 600: # The first minutes show if everything works, then less often
+            self.log_interval = max(self.log_interval, 300)
 
 
 def get_places(games, idx, player):

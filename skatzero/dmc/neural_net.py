@@ -1,3 +1,5 @@
+import contextlib
+
 import numpy as np
 
 import torch
@@ -116,7 +118,7 @@ class DMCNetGrown(DMCNet):
     def rate(self, state, x, rows, amp=False):
         """ x: Result of the first layer for every action, rows: index of its state """
         scale = 16 if amp else 1 # See DMCNet.action_values
-        with torch.autocast(x.device.type, torch.float16, enabled=amp):
+        with torch.autocast(x.device.type, torch.float16) if amp else contextlib.nullcontext(): # PyTorch 2.1 has no float16 for the CPU
             additions = (self.blocks(state) / scale).split(self.hidden_sizes, 1)
             x = F.relu(x / scale + additions[0][rows])
             for layer, addition in zip(self.fc_layers[2:-1:2], additions[1:]):

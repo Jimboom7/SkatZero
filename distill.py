@@ -25,7 +25,7 @@ if __name__ == '__main__':
     parser.add_argument('--decisions', type=int, default=200, help='length of the run in million decisions (default: %(default)s)')
     parser.add_argument('--student-games', type=float, default=0, help='share of the positions the networks play themselves in the second half of the run (default: %(default)s)')
     parser.add_argument('--games', type=int, default=8192, help='games played at once (default: %(default)s)')
-    parser.add_argument('--batch-size', type=int, default=4096, help='decisions per update (default: %(default)s)')
+    parser.add_argument('--batch-size', type=int, default=2048, help='decisions per update (default: %(default)s)')
     parser.add_argument('--learning-rate', type=float, default=0.001, help='highest learning rate (default: %(default)s)')
     parser.add_argument('--save-interval', type=int, default=50, help='million decisions between two checkpoints (default: %(default)s)')
     parser.add_argument('--full-precision', action='store_true', help='slower, only if there are problems with half precision')
