@@ -267,6 +267,11 @@ Bei 100.000 Zügen/s dauern 8 Mrd. rund 22 Stunden, mit dem alten Trainer 230–
 - Weitere optionale Tests: Update-Begrenzung (OADMCDou), eine Seite einfrieren und die andere trainieren (FPDou, sinnvoll für das Gegenspiel).
 - Hauptlauf rund 8 Mrd. Züge je Spielart. **Ziel:** Duell-Score ≥ +6 gegen die heutigen Modelle (z. B. +2 allein, +4 gegen), rund +1,3 Punkte pro Spiel.
 
+**Hinweise aus Phase 2** (Messwerte in D.7). Sie ergänzen die Punkte oben:
+- **Zwei mögliche Startpunkte:** das neue Netz aus der Übertragung oder das erweiterte alte Netz (`--grow`), das am Anfang nichts verliert und im vorhandenen Trainer läuft.
+- Einzelne Selbstspiel-Läufe von null schwanken um bis zu 15 Punkte. Varianten deshalb ab dem übertragenen Netz oder mit mehreren Läufen vergleichen.
+- Im Selbstspiel von null war das neue Netz nur als Alleinspieler besser. Das Gegenspiel immer einzeln auswerten.
+
 ### 8.3 Zeitrahmen
 Mit allen Tests rund 150 Stunden für D und G zusammen bei 100.000 Zügen/s, bei 50.000 rund 300. Bisher waren es 1.000. Null (rund 6 % der Spiele) zuletzt.
 
