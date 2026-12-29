@@ -2,7 +2,7 @@
 
 Das bisher beste Modell (der **Lehrer**) bringt neuen Netzen bei, was es kann: Es spielt Millionen Partien und bewertet bei jeder Entscheidung alle Karten, die neuen Netze lernen diese Werte.
 
-**Ziel:** ein neues Netz, das fast so stark ist wie der Lehrer, aber besser weiterlernen kann. Stärker als der Lehrer wird es erst in Phase 3, wenn es selbst weiterspielt.
+**Ziel:** ein neues Netz, das fast so stark ist wie der Lehrer, aber besser weiterlernen kann. Stärker als der Lehrer soll es erst in Phase 3 werden, wenn es selbst weiterspielt. In der Cloud kam ein neues Netz nach 30 Mio. Entscheidungen auf −1,5 ± 0,6 an `models/latest` heran, auf dem PC sind es bis zu 2.000 Mio.
 
 Alle Befehle im Hauptordner des Repos ausführen. `D` ist das Farbspiel, der Grand folgt in Schritt 6. Bestehende Ordner werden nur gelesen, jeder Lauf bekommt einen eigenen unter `models/checkpoints`.
 
@@ -11,9 +11,9 @@ Alle Befehle im Hauptordner des Repos ausführen. `D` ist das Farbspiel, der Gra
 | 1. Kurztest | GPU | 10 Minuten | Läuft alles, und wie schnell? |
 | 2. Auswahl | GPU, danach CPU | 4–6 Stunden, 1. Nacht | Welcher Aufbau lernt am besten? |
 | 3. Altes Netz weitertrainieren | GPU, danach CPU | 8–10 Stunden, 2. Nacht | Hilft ein größeres Netz, und gibt es einen stärkeren Lehrer? |
-| 4. Übertragung | GPU | 5–8 Stunden, 3. Nacht | Der Gewinner aus Schritt 2 lernt zehnmal so lange |
+| 4. Übertragung | GPU | 4–8 Stunden, 3. Nacht | Der Gewinner aus Schritt 2 lernt zehnmal so lange |
 | 5. Abnahme | CPU | 10 Minuten | Wie nah ist er am Lehrer? |
-| 6. Grand | GPU | 12–16 Stunden, 4. und 5. Nacht | Dasselbe für den Grand |
+| 6. Grand | GPU | 11–15 Stunden, 4. und 5. Nacht | Dasselbe für den Grand |
 
 Die Zeiten sind aus dem Tempo von Phase 1 hochgerechnet, nicht gemessen. Das wirkliche Tempo zeigt Schritt 1, danach steht in jeder Ausgabe die Restzeit. Alle Läufe zusammen brauchen rund 25 GB Speicherplatz.
 
@@ -64,7 +64,7 @@ Die Tabelle am Ende zeigt in der Spalte `compared to v4` den Abstand zum Grundne
 
 1. **Aufbau:** Bei `v4` bleiben, außer `v1`, `v2` oder `v3` ist mindestens 2 Standardfehler besser (`+0.60 +- 0.20` wären 3). `v0` zeigt nur, was der neue Aufbau gegenüber dem alten bringt.
 2. **Varianten:** Jede übernehmen, die mindestens 2 Standardfehler besser ist als `v4`. Alle lassen sich kombinieren, zum Beispiel `v4-1024x6-steps+winner+sums`.
-3. **Größe:** Ebenso mit `-1024x6`.
+3. **Größe:** Ebenso mit `-1024x6`. Ohne klaren Vorteil ist das kleine Netz besser, weil es in Phase 3 viel schneller lernt.
 
 In den kleinen Cloud-Läufen lagen `v4` und `v1` vorn, das größere Netz war etwas besser, die zusätzlichen Eingaben und das Drücken in zwei Schritten brachten nichts Messbares (D.7 im [Verbesserungsplan](VERBESSERUNGSPLAN.md)). Mit 100-mal so vielen Daten kann das anders aussehen.
 
@@ -90,10 +90,10 @@ python duel.py D weiter_D:last_ema main_D:23200_ema --deals 200000
 Der Gewinner aus Schritt 2 lernt zehnmal so lange vom stärksten Modell. In der zweiten Hälfte spielt er die Hälfte der Positionen selbst, damit er auch Lagen lernt, in die nur er gerät.
 
 ```sh
-python distill.py D netz_D --teacher main_D:23200_ema --nets v4-1024x6 --decisions 2000 --student-games 0.5
+python distill.py D netz_D --teacher main_D:23200_ema --nets v4 --decisions 2000 --student-games 0.5
 ```
 
-`--teacher` und `--nets` an die Ergebnisse aus Schritt 2 und 3 anpassen, zum Beispiel `--teacher gross_D:last_ema`. Strg+C beendet den Lauf und speichert, derselbe Befehl setzt ihn fort.
+`--teacher` und `--nets` an die Ergebnisse aus Schritt 2 und 3 anpassen, zum Beispiel `--teacher gross_D:last_ema --nets v4-1024x6+winner`. Lag der Gewinner in Schritt 2 schon bei einem `score` von −0,5 oder besser, genügen `--decisions 1000`. Strg+C beendet den Lauf und speichert, derselbe Befehl setzt ihn fort.
 
 ## 5. Abnahme
 
@@ -106,8 +106,8 @@ python duel.py D netz_D:last main_D:23200_ema --deals 200000
 | Score | Bedeutung |
 |---|---|
 | ab −0,5 | Ziel erreicht |
-| −0,5 bis −3 | Reicht als Start für Phase 3, dort soll das Netz den Rest im Selbstspiel aufholen |
-| schlechter als −3 | Länger lernen lassen: derselbe Befehl aus Schritt 4 mit `--decisions 4000`. Die Lernrate steigt dabei zuerst wieder an, das ist gewollt |
+| −0,5 bis −2 | Reicht als Start für Phase 3, dort soll das Netz den Rest im Selbstspiel aufholen |
+| schlechter als −2 | Unerwartet. Bitte `models/checkpoints/netz_D/log.csv` schicken, bevor du weiter trainierst |
 
 ## 6. Grand
 
@@ -121,7 +121,7 @@ python duel.py G main_G:last_ema models/latest --test
 Danach die Übertragung mit demselben Netz wie beim Farbspiel, eine eigene Auswahl ist nicht nötig:
 
 ```sh
-python distill.py G netz_G --teacher main_G:last_ema --nets v4-1024x6 --decisions 2000 --student-games 0.5
+python distill.py G netz_G --teacher main_G:last_ema --nets v4 --decisions 2000 --student-games 0.5
 python duel.py G netz_G:last main_G:last_ema --deals 200000
 ```
 
@@ -146,7 +146,7 @@ Zwischenstände helfen auch schon, fehlende Dateien einfach weglassen. Die Ergeb
 
 ## Gut zu wissen
 
-- **`lost points`** ist der wichtigste Wert im Log: Punkte pro Entscheidung, die das neue Netz nach Urteil des Lehrers verschenkt, gemessen an Partien, aus denen es nicht lernt. 0 wäre genau wie der Lehrer. Bei den Gegenspielern sind es Punkte des Alleinspielers.
+- **`lost points`** ist der wichtigste Wert im Log: Punkte pro Entscheidung, die das neue Netz nach Urteil des Lehrers verschenkt, gemessen an Partien, aus denen es nicht lernt. 0 wäre genau wie der Lehrer. Bei den Gegenspielern sind es Punkte des Alleinspielers. Später sinkt er kaum noch, obwohl das Netz im Duell weiter aufholt: Es spielt dann manchmal anders als der Lehrer, aber nicht schlechter. Entscheidend ist das Duell.
 - `error` ist der Abstand der Kartenwerte zum Lehrer, `result` der Abstand zum echten Ergebnis.
 - Gespeichert werden gemittelte Gewichte als `net_<Millionen>.pth`. Ein `_ema` gibt es bei den neuen Netzen deshalb nicht.
 - Die neuen Netze funktionieren bisher nur in `duel.py` und `compare_nets.py`. API, `test.py` und ONNX folgen in Phase 4. Erweiterte alte Netze (`--grow`) funktionieren überall.

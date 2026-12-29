@@ -381,7 +381,7 @@ ultracode: Setze Phase 3 aus docs/VERBESSERUNGSPLAN.md um. Meine Ergebnisse aus 
 | 23.12.2026 | Analyse, Plan und Engine-Prototyp |
 | 23.12.2026 | Phase 0 und 1 umgesetzt (A1 bis B6), jedes Paket von einem zweiten Agenten geprüft. Nächster Schritt: Läufe auf dem PC nach der [Anleitung](ANLEITUNG_PHASE1.md) |
 | 28.12.2026 | Läufe auf dem PC für D fertig (D.5). Ausgaben, Drücken und Eingaben aus 8.1 geprüft (D.6) |
-| 29.12.2026 | Phase 2 umgesetzt und in der Cloud im Kleinen erprobt (D.7), Code von einem zweiten Agenten geprüft. Nächster Schritt: Läufe auf dem PC nach der [Anleitung zu Phase 2](ANLEITUNG_PHASE2.md) |
+| 29.12.2026 | Phase 2 umgesetzt, Code von einem zweiten Agenten geprüft. In der Cloud im Kleinen erprobt (D.7): Das neue Netz kommt für das Farbspiel nach 30 Mio. Entscheidungen auf −1,5 ± 0,6 an `models/latest` heran. Nächster Schritt: Läufe auf dem PC nach der [Anleitung zu Phase 2](ANLEITUNG_PHASE2.md) |
 
 ### D.1 Was es jetzt gibt
 
@@ -581,7 +581,7 @@ Von WagerWin, DouMH und RARSMSDou war nur das Abstract oder ein Zitat lesbar.
 - **Verschoben auf Phase 4:** `api.py`, `test.py` und ONNX für die neuen Netze. Bis dahin funktionieren sie nur in `duel.py`.
 
 **Messungen in der Cloud.** Alles im Kleinen auf der CPU: 1 bis 30 Mio. statt 200 bis 2.000 Mio. Entscheidungen, Lehrer ist `models/latest`. Die Läufe zeigen, ob alles funktioniert und was schneller lernt, nicht was am Ende stärker spielt.
-- *Verlust:* Punkte pro Entscheidung, die das Netz nach Urteil des Lehrers verschenkt (allein / gegen / Drücken). Er sagt das Duell ungefähr vorher.
+- *Verlust:* Punkte pro Entscheidung, die das Netz nach Urteil des Lehrers verschenkt (allein / gegen / Drücken). Bei schwachen Netzen passt er gut zum Duell, bei starken unterschätzt er sie.
 - *Duell:* Score gegen den Lehrer, je 8.000 Entwicklungs-Deals, ±0,9.
 - *Lernzeit:* Sekunden für 1 Mio. Entscheidungen auf einem CPU-Kern.
 
@@ -615,6 +615,21 @@ Aufbau und Varianten (Farbspiel, je 2,5 Mio. Entscheidungen):
 | Ohne Zufallskarten, mit der Hälfte Schüler-Partien (`v2`, 1,5 Mio.) | −30,4 und −29,5 statt −30,8, also kein Unterschied |
 | Grand (1,5 Mio.) | `v4` −23,0 ± 1,2, `v0` −39,0 ± 1,3, `v4` mit fünf Eingaben −23,2 ± 1,2 |
 | Erweitertes altes Netz: Ein älterer Stand lernt 1,2 Mio. Entscheidungen von `models/latest` | unverändert −2,95 ± 0,57, mit Blöcken 512x4 −1,73 ± 0,56, direkt gegeneinander +0,27 ± 0,49. Es verliert also nichts, ein Vorteil ist im Kleinen nicht belegt |
+
+Langer Lauf (`v4`, Farbspiel, 30 Mio. Entscheidungen, ab der Hälfte mit Schüler-Partien, 50 Minuten auf 4 Kernen):
+
+| Mio. Entscheidungen | Verlust | Duell gegen den Lehrer | als Alleinspieler | als Gegenspieler |
+|---|---|---|---|---|
+| 5 | 1,15 / 1,15 / 0,29 | −12,5 ± 0,9 | −7,2 | −5,3 |
+| 10 | 0,92 / 0,90 / 0,22 | −6,0 ± 0,8 | −4,2 | −1,7 |
+| 15 | 0,85 / 0,82 / 0,19 | −2,9 ± 0,8 | −2,8 | −0,2 |
+| 20 | 0,82 / 0,78 / 0,18 | −2,4 ± 0,8 | −1,9 | −0,5 |
+| 25 | 0,77 / 0,74 / 0,17 | −1,4 ± 0,8 | −1,8 | +0,5 |
+| 30 | 0,76 / 0,75 / 0,17 | **−1,5 ± 0,6** | −2,1 | +0,6 |
+
+- Der letzte Stand noch einmal mit `duel.py` auf 20.000 anderen Deals: −1,42 ± 0,50 (allein −2,13 ± 0,43, gegen +0,71 ± 0,46).
+- Das Ziel aus 8.1 (höchstens 0,5 schwächer) ist damit auf dem PC realistisch, dort lernt das Netz mit rund 70-mal so vielen Entscheidungen. `main_D` ist als Lehrer allerdings stärker als `models/latest`.
+- Der Verlust sinkt zuletzt kaum noch, obwohl das Netz im Duell weiter aufholt: Es spielt manchmal anders als der Lehrer, aber nicht schlechter. Entscheidend ist immer das Duell.
 
 Selbstspiel von null (Farbspiel, je 2 Mio. Entscheidungen, nur Lernen aus Ergebnissen wie in Phase 3). Duelle gegen den ersten Lauf von `v0`, 8.000 Deals, ±1,2:
 
