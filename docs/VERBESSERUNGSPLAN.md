@@ -37,7 +37,7 @@ Hinweise für die Cloud-Session: `test_data.py` braucht PyTorch. Der Klon ist fl
 | 3 | Bestehende Modelle weitertrainieren, am Ende mit sinkender Lernrate | KataGo | Lernkurve war nicht flach (Abschnitt 5.1) |
 | 4 | Echtes Residual-Netz, Stärke per Distillation übernehmen | DouZero-ResNet, DouRN, AlphaDou, Kickstarting | 57 % Siege gegen DouZero |
 | 5 | Beim Training alle Karten sehen, Gegenspieler als Team | PerfectDou, FPDou, JP-DouZero, VRPO | PerfectDou schlägt DouZero mit einem Zehntel der Daten |
-| 6 | Ergebnisverteilung statt einer Zahl vorhersagen | AlphaDou, WagerWin, DouMH, Stop Regressing | Stabileres Lernen, nur Ausgabeschicht |
+| 6 | Ergebnisverteilung statt einer Zahl vorhersagen | AlphaDou, WagerWin, DouMH, Stop Regressing | Nur Ausgabeschicht. In den Papern nie einzeln belegt, im kleinen Test besser (D.6) |
 | 7 | Opponent Modeling als Zusatzausgabe beim Training | DouZero+, GtDou | Kleiner Effekt, fast kostenlos |
 
 ## 3. Was man über den bestehenden Code wissen muss
@@ -251,6 +251,13 @@ Bei 100.000 Zügen/s dauern 8 Mrd. rund 22 Stunden, mit dem alten Trainer 230–
 - **Distillation:** Lehrer = bestes Modell oder Mittel aus 3–5 Checkpoints. Verlust: Huber auf die Kartenwerte aller legalen Karten + KL der Softmax-Verteilungen (Temperatur rund 2 Punkte, Gegenspieler 0,5) + Kreuzentropie auf das echte Ergebnis. Am Ende auch Stellungen aus Partien des Schülers.
 - **Abnahme:** höchstens 0,5 Punkte schwächer als der Lehrer (50.000 Deals).
 
+**Hinweise aus der Prüfung vom 28.12.2026** (Messwerte und Belege in D.6). Sie ergänzen die Punkte oben und ersetzen sie nicht, alle Varianten werden ausprobiert:
+- **Ausgaben:** Die 6 Klassen sind in den Papern nicht einzeln belegt, im kleinen Test aber besser. Deshalb im selben Netz gegen eine einzelne Zahl vergleichen, für beide die Lernrate abstimmen.
+- **Drücken:** Zwei Varianten vergleichen.
+  - *Zwei Schritte (wie oben):* Der zweite Schritt muss die erste gedrückte Karte als Eingabe sehen, dann verursachen lokale Maxima keinen Verlust. Beide Karten nie unabhängig voneinander bewerten. Bei der Distillation ist das Ziel für die erste Karte der beste Lehrer-Wert über alle Partner. So entfällt die Phase, in der die zweite Karte noch zufällig ist.
+  - *66 Paare gemeinsam:* Das große Netz rechnet einmal pro Hand, eine kleine Ausgabeschicht bewertet die Paare.
+- **Eingaben:** Einzeln zuschalten, damit der Nutzen messbar ist. Zuerst Reizhöhe (heute fehlt sie den Gegenspielern ganz) und wer den Stich hat (half den Gegenspielern im Test), danach Augen im Stich und höchste verbliebene Karte (im Test kein klarer Nutzen). Bei der Farbsortierung ist nur ein kleiner Effekt zu erwarten.
+
 ### 8.2 Phase 3: Selbstspiel mit dem neuen Netz
 - Deep Monte Carlo plus Coach. AdamW 3e-4 auf 1e-5, Lehrer-Gewicht linear über 1–2 Mrd. Züge auf 0.
 - **A/B-Test Perfect-Information-Baseline:** Ein Hilfsnetz V(h) sieht alle Karten und sagt das Ergebnis vorher (nur im Training). Das Spielnetz liefert zusätzlich einen Vorteil A(s, a), trainiert auf `R − V(h)`, gespielt wird die Karte mit dem höchsten A. Unverzerrt, weil der Spieler nur s kennt: `E[R − V(h) | s, a] = Q(s, a) − E[V(h) | s]`, und der zweite Term hängt nicht von a ab. Für V(h) den Stand vor dem Update verwenden. Dieser Zuschnitt auf Deep Monte Carlo ist eine eigene Übertragung von PerfectDou und so nicht veröffentlicht.
@@ -360,6 +367,7 @@ ultracode: Setze Phase 2 aus docs/VERBESSERUNGSPLAN.md um. Meine Ergebnisse aus 
 |---|---|
 | 23.12.2026 | Analyse, Plan und Engine-Prototyp |
 | 23.12.2026 | Phase 0 und 1 umgesetzt (A1 bis B6), jedes Paket von einem zweiten Agenten geprüft. Nächster Schritt: Läufe auf dem PC nach der [Anleitung](ANLEITUNG_PHASE1.md) |
+| 28.12.2026 | Läufe auf dem PC für D fertig (D.5). Ausgaben, Drücken und Eingaben aus 8.1 geprüft (D.6) |
 
 ### D.1 Was es jetzt gibt
 
@@ -468,3 +476,68 @@ Noch offen. Die Dateien landen in `docs/ergebnisse` (Schritt 6 der Anleitung), h
 |---|---|
 | Energieplan „Höchstleistung“ | Keine Wirkung, Tempo fiel trotzdem auf 175.000 Züge/s |
 | Drosselung für den Prozess abschalten (`SetProcessInformation`, `ProcessPowerThrottling`) | Danach 85 Minuten durchgehend rund 265.000 Züge/s. In `train_fast.py` eingebaut |
+
+### D.6 Prüfung der Annahmen für Phase 2 (28.12.2026)
+
+Geprüft wurden drei Punkte aus 8.1: 6 Ergebnisklassen, Drücken in zwei Schritten und zusätzliche Eingaben. Alle Messungen liefen auf der CPU der Cloud-Session mit `models/latest`.
+
+**Ausgaben und Eingaben.** Kleine Netze (altes Netz mit LSTM und 5×512) lernten von null aus 240.000 Farbspielen mit 10 % Zufallskarten, je Netz 1 Mio. Entscheidungen in einem Durchgang. Je Variante zwei Startwerte, Test auf 24.000 anderen Partien.
+- *Verlust:* Punkte pro Entscheidung, die die gewählte Karte nach Urteil von `models/latest` kostet. Bei den Gegenspielern in Punkten des Alleinspielers.
+- *Vorhersage:* mittlerer quadratischer Fehler gegen das echte Ergebnis.
+
+| Variante | Verlust allein | Verlust gegen | Vorhersage allein | Vorhersage gegen |
+|---|---|---|---|---|
+| Eine Zahl (wie bisher) | 9,64 / 8,91 | 7,58 / 7,54 | 3535 / 3535 | 5008 / 5018 |
+| Eine Zahl, doppelte Lernrate | 9,52 / 8,67 | 7,41 / 7,48 | 3503 / 3506 | 4983 / 4988 |
+| **6 Klassen + Augen** | **8,45 / 8,41** | **6,98 / 6,95** | 3513 / 3500 | 5004 / 5010 |
+| Siegchance, Punkte bei Sieg und Niederlage (AlphaDou, MSE) | 9,77 / 9,07 | 7,65 / 7,44 | 3537 / 3543 | 5043 / 5034 |
+| Wie AlphaDou, Siegchance mit Kreuzentropie | 9,29 / 8,94 | 7,41 / 7,36 | 3521 / 3524 | 5032 / 5033 |
+| Eine Zahl + Augen im Stich | 8,75 / 8,48 | 7,52 / 7,38 | 3523 / 3533 | 5005 / 5010 |
+| Eine Zahl + wer den Stich hat | 9,22 / 8,74 | 7,06 / 7,06 | 3525 / 3539 | 4970 / 4972 |
+| Eine Zahl + höchste Karte je Farbe | 9,33 / 8,98 | 7,59 / 7,57 | 3507 / 3506 | 5001 / 5003 |
+| Eine Zahl + alle drei Eingaben | 8,58 / 8,26 | 6,90 / 6,92 | 3499 / 3501 | 4968 / 4962 |
+
+Mit nur 250.000 Entscheidungen:
+
+| Variante | Verlust allein | Verlust gegen | Vorhersage allein | Vorhersage gegen |
+|---|---|---|---|---|
+| Eine Zahl | 10,91 / 10,93 | 8,21 / 8,23 | 3816 / 3806 | 5339 / 5346 |
+| 6 Klassen + Augen | 9,82 / 9,77 | 7,96 / 8,00 | 3886 / 3908 | 5493 / 5479 |
+| Eine Zahl + alle drei Eingaben | 10,26 / 10,81 | 8,08 / 8,09 | 3775 / 3793 | 5320 / 5289 |
+
+- Die 6 Klassen wählen bessere Karten, auch gegenüber der doppelten Lernrate. Das Ergebnis sagen sie nicht genauer vorher.
+- 99,5 % der Streuung des Ergebnisses (Farbe) kommen von Sieg oder Niederlage. Deshalb bringt die Aufteilung nach AlphaDou hier kaum etwas.
+- „Wer hat den Stich“ hilft den Gegenspielern bei beiden Startwerten. „Augen im Stich“ ist eine gewichtete Summe vorhandener Eingaben, der Gewinn beim Alleinspieler liegt im Bereich der Zufallsschwankung.
+- **Grenzen:** Der Startwert allein ändert den Verlust des Alleinspielers um bis zu 0,9. Es sind nur 1 Mio. Entscheidungen, ohne Selbstspiel, und der Maßstab ist selbst ein Netz mit einer Zahl als Ausgabe. Der Test zeigt, was schneller lernt, nicht was am Ende stärker spielt.
+
+**Drücken.** Werte aller 66 Paare aus `models/latest` für 21.806 Hände (Farbe) und 20.704 (Grand). Verlust = Punkte gegenüber dem besten Paar nach Urteil des Netzes.
+
+| | Farbe | Grand |
+|---|---|---|
+| Hände mit mehreren lokalen Maxima (kein Tausch einer Karte verbessert das Paar) | 9,6 % | 5,8 % |
+| Zwei Schritte, zweite Karte kennt die erste und ist gut gelernt | 0 | 0 |
+| Zwei Schritte, zweite Karte beim Lernen der ersten noch zufällig | 0,42 | 0,34 |
+| Beide Karten unabhängig bewertet | 1,47 | 2,40 |
+| Netzfehler von 3 Punkten je Ausgabe: Paare / zwei Schritte | 0,72 / 0,74 | 0,78 / 0,80 |
+| Netzfehler von 6 Punkten je Ausgabe: Paare / zwei Schritte | 2,20 / 2,40 | 2,38 / 2,71 |
+
+Die 66 Paare machen heute rund 38 % aller Kartenbewertungen einer Partie aus (Farbe).
+
+**Farbsortierung.** Anteil der Entscheidungen, bei denen der Gleichstand eine Rolle spielt (Karten in beiden Farben auf der Hand, Farben nicht identisch, je 3.000 Partien):
+
+| | Farbe | Grand |
+|---|---|---|
+| Alleinspieler | 2,6 % | 10,7 % |
+| Gegenspieler | 10,1 % | 16,4 % |
+
+Das Netz sieht dieselbe Lage dann in zwei Schreibweisen und bewertet sie um 4–7 Punkte verschieden (5.3). Das Mitteln über die Schreibweisen brachte im Duell aber nichts Messbares (5.6), viel Spielstärke ist also nicht zu erwarten.
+
+**Belege in den Papern**
+
+| Annahme | Was die Paper zeigen |
+|---|---|
+| 6 Ergebnisklassen | AlphaDou hat 3 Ausgaben und änderte Netz, Reizen und Zugauswahl gleichzeitig, die Ausgabe wurde nie einzeln getestet. WagerWin lernt laut AlphaDou vor allem schneller und verliert bei OADMCDou gegen DouZero (−0,261 ± 0,043, mit weniger Rechenzeit trainiert). Stop Regressing testet viele geglättete Klassen, der Vorteil verschwindet großteils bei fester Spielweise (SARSA). Mixed Canonical League nutzt dieselben 6 Stufen, aber als Belohnung. Am ehesten stützt KataGo die Idee (Teilziele vorhersagen: Faktor 1,65) |
+| Drücken in zwei Schritten | VRPO zerlegt Züge, damit es je Schritt höchstens 35 Aktionen gibt, ohne Vergleich mit ganzen Zügen. SDQN (https://arxiv.org/abs/1705.05035) findet mit Einzelschritten das globale Maximum, wo DDPG hängen bleibt. Zum Drücken selbst gibt es keinen Test |
+| Zusätzliche Eingaben | Dagegen: PerfectDou gab DouZero abgeleitete Eingaben, ohne Verbesserung. Dafür: KataGo, Faktor 1,55, aber mit viel schwerer zu berechnenden Eingaben und kleinen Regeloptimierungen |
+
+Von WagerWin, DouMH und RARSMSDou war nur das Abstract oder ein Zitat lesbar.
