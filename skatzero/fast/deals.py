@@ -34,7 +34,7 @@ class DealGenerator:
 
     def deal(self, n):
         """
-        Dict of tensors as in vec_engine.py: hands (n, 3, 32), skat (n, 32), start (n), blind_hand (n), open_hand (n), bids (n, 3, 5), bid_jacks (n, 3).
+        Dict of tensors as in vec_engine.py: hands (n, 3, 32), skat (n, 32), start (n), blind_hand (n), open_hand (n), bids (n, 3, 5), bid_jacks (n, 3), level (n).
         The starting player is drawn first, like in the dealer. All valid deals are used, the surplus is kept for the next call.
         """
         starts = torch.randint(3, (n,), generator=self.generator, device=self.device)
@@ -152,11 +152,12 @@ class DealGenerator:
         n = len(deck)
         trump = game if self.gametype == 'D' else torch.zeros_like(game) # Is swapped with diamonds
         bids = trump[:, None], max_bids
+        bid_to_beat = max_bids[:, 1:].amax(1).clamp(min=18)
         place = torch.where((self.places < 3) | blind_hand[:, None], self.places, 0) # 0-2: Player, 3: Skat (only in hand games)
         cards = torch.zeros(n, 4 * 32, dtype=torch.bool, device=self.device)
         cards = cards.scatter_(1, place * 32 + self.swapped_cards[trump].gather(1, deck), True).view(n, 4, 32)
         return {'hands': cards[:, :3], 'skat': cards[:, 3], 'start': torch.full((n,), start, device=self.device), 'blind_hand': blind_hand,
-                'open_hand': open_hand, 'bids': self.bid_suits[bids], 'bid_jacks': self.bid_jacks[bids]}
+                'open_hand': open_hand, 'bids': self.bid_suits[bids], 'bid_jacks': self.bid_jacks[bids], 'level': self.levels[game, bid_to_beat]}
 
     def evaluate(self, cards, forehand):
         """ evaluate_hand_strength without random numbers for the suits and Grand, calculate_bidding_value. cards: Hands with one bit per card """
@@ -176,6 +177,11 @@ class DealGenerator:
             for weakness in self.null_weaknesses[(cards >> shift & 255) * 256 + (skat >> shift & 255)].unbind(-1):
                 strength = strength + weakness
         return -strength
+
+    @staticmethod
+    def get_level(dealer, game, bid):
+        dealer.game, dealer.max_bids = game, [0, bid, 0]
+        return dealer.get_level()
 
     def create_tables(self):
         def tensor(values, dtype=torch.int64):
@@ -214,5 +220,6 @@ class DealGenerator:
                 bid_suits.append(list(swap_bids(dealer.bids[0], 'D', suit).values()))
                 bid_jacks.append(dealer.bid_jacks[0])
         self.bid_suits, self.bid_jacks = tensor(bid_suits, torch.bool).view(4, -1, 5), tensor(bid_jacks).view(4, -1)
+        self.levels = tensor([[self.get_level(dealer, game, bid) for bid in range(6 * 24 + 1)] for game in card_suits + ['G', 'N']])
         deck = init_32_deck()
         self.swapped_cards = tensor([[deck.index(card) for card in swap_colors(deck, 'D', suit)] for suit in card_suits])

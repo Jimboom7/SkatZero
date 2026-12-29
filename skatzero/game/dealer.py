@@ -20,6 +20,7 @@ class Dealer:
         self.suit_values = [9, 10, 11, 12]
         self.is_hand = [False, False, False]
         self.starting_player = -1
+        self.game = None # Real suit of the game (D, H, S, C) or G, N
 
     def reset_bids(self):
         self.bids = [{'D': 0, 'H': 0, 'S': 0, 'C': 0, 'N': 0},
@@ -102,6 +103,7 @@ class Dealer:
                 (gametype == 'N' and suit != 'N')):
                 return False
             else:
+                self.game = suit
                 if gametype in ['D', 'H', 'S', 'C']:
                     self.swap_suit_for_D_game(players, suit)
                 return True
@@ -115,10 +117,16 @@ class Dealer:
             (gametype == 'N' and suit != 'N')):
             return False
 
+        self.game = suit
         if gametype == 'D':
             self.swap_suit_for_D_game(players, suit)
 
         return True
+
+    def get_level(self):
+        """ Every player knows how high the opponents of the soloplayer have bid: The game needs at least this multiple of the base value. Null: 0 """
+        base_value = {'D': 9, 'H': 10, 'S': 11, 'C': 12, 'G': 24}.get(self.game)
+        return -(-max(self.max_bids[1], self.max_bids[2], 18) // base_value) if base_value else 0
 
     def decide_skat_or_hand(self, players, gametype, highest_bidder):
         values = evaluate_hand_strength(players[0].current_hand, np_random=self.np_random)

@@ -122,6 +122,8 @@ class TestSameAsDealer(unittest.TestCase):
         self.assertEqual(deals['blind_hand'].tolist(), [dealer.blind_hand for dealer in dealers])
         self.assertEqual(deals['open_hand'].tolist(), [dealer.open_hand for dealer in dealers])
         self.assertEqual(deals['start'].tolist(), [start] * len(dealers))
+        levels = [(level, dealer.get_level()) for level, dealer in zip(deals['level'].tolist(), dealers) if dealer.valid]
+        self.assertTrue(all(level == expected for level, expected in levels))
 
     def compare(self, generator, start, random_bids, recording, places, seed):
         decks, dealers, numbers = recording
@@ -226,6 +228,13 @@ def compare_distributions(gametype, old, new):
 
 
 class TestDeals(unittest.TestCase):
+    def test_level(self):
+        dealer = Dealer(None)
+        for game, bids, level in [('C', (0, 0), 2), ('C', (24, 0), 2), ('C', (20, 27), 3), ('D', (18, 0), 2), ('D', (0, 20), 3), ('D', (36, 23), 4), ('H', (0, 46), 5),
+                                  ('S', (22, 0), 2), ('S', (0, 23), 3), ('G', (0, 0), 1), ('G', (48, 24), 2), ('G', (50, 0), 3), ('N', (0, 23), 0)]:
+            dealer.game, dealer.max_bids = game, [100, *bids] # The limit of the soloplayer is not known to the others
+            self.assertEqual(dealer.get_level(), level)
+
     def test_deals(self):
         for device in DEVICES:
             for gametype in 'DGN':
@@ -233,7 +242,7 @@ class TestDeals(unittest.TestCase):
                 for n in [1, 0, 3000, 700]: # Also uses the rest of the last call
                     deals = {key: value.cpu() for key, value in generator.deal(n).items()}
                     self.assertEqual({key: tuple(value.shape) for key, value in deals.items()}, {'hands': (n, 3, 32), 'skat': (n, 32), 'start': (n,),
-                                     'blind_hand': (n,), 'open_hand': (n,), 'bids': (n, 3, 5), 'bid_jacks': (n, 3)})
+                                     'blind_hand': (n,), 'open_hand': (n,), 'bids': (n, 3, 5), 'bid_jacks': (n, 3), 'level': (n,)})
                     skat_cards = 2 * deals['blind_hand'].int()
                     self.assertTrue((deals['hands'].sum(1) + deals['skat'].int() == 1).all()) # Every card once
                     self.assertTrue((deals['hands'].sum(2) == torch.stack((12 - skat_cards, *[torch.full((n,), 10)] * 2), 1)).all())

@@ -6,22 +6,9 @@ Fast training for suit games (D) and Grand (G) on the GPU. Null still needs trai
 The same command continues an interrupted run, a higher number of frames makes it longer. Ctrl+C saves and stops.
 """
 import argparse
-import ctypes
-import sys
 
+from skatzero.fast.run import disable_power_throttling
 from skatzero.fast.trainer import FastTrainer
-
-def disable_power_throttling():
-    """ Windows 11 slows down programs without a visible window, e.g. when the PC is locked (about 175,000 instead of 265,000 moves per second) """
-    if sys.platform != 'win32':
-        return
-    kernel32 = ctypes.WinDLL('kernel32')
-    kernel32.GetCurrentProcess.restype = ctypes.c_void_p
-    kernel32.SetProcessInformation.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
-    # PROCESS_POWER_THROTTLING_STATE: version 1, control execution speed (1) and timer resolution (4), both off
-    state = (ctypes.c_uint32 * 3)(1, 1 | 4, 0)
-    if not kernel32.SetProcessInformation(kernel32.GetCurrentProcess(), 4, state, ctypes.sizeof(state)): # 4: ProcessPowerThrottling
-        print('Power throttling could not be disabled, the training may be slower when the PC is locked')
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description='Fast training for suit games (D) and Grand (G)')

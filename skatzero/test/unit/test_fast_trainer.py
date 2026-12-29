@@ -308,7 +308,7 @@ class TestRuns(TrainerTest):
 
         # The last checkpoint is tried until it works
         fast.end_frames, calls[:] = fast.frames + 1, []
-        with patch('skatzero.fast.trainer.time.sleep') as sleep:
+        with patch('skatzero.fast.run.time.sleep') as sleep:
             fast.start()
         self.assertEqual((len(calls), sleep.call_count), (2, 1))
         self.assertEqual(torch.load('models/checkpoints/test/model.tar', weights_only=False)['frames'], fast.frames)
@@ -344,8 +344,8 @@ class TestRuns(TrainerTest):
     def test_ctrl_c_while_logging(self):
         fast = self.get_trainer(num_games=8)
         fast.log = lambda *_: fast.stop or signal.raise_signal(signal.SIGINT) # After the decision that this is not the last step
-        with patch.object(trainer, 'LOG_INTERVAL', 0):
-            fast.start()
+        fast.log_interval = 0
+        fast.start()
         self.assertEqual(self.get_trainer().frames, fast.frames)
 
     def test_strength_of_coach(self):

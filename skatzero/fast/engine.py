@@ -25,7 +25,8 @@ def encode_cards(encoding, rows, cards):
 class Games:
     """
     Many games in the same step. deals: dict of tensors before discarding (the soloplayer has 12 cards, except in hand games) or after it,
-    they are not changed: hands (n, 3, 32), skat (n, 32), blind_hand (n) and bids (n, 3, 5) as bool, start (n) and bid_jacks (n, 3) as int64
+    they are not changed: hands (n, 3, 32), skat (n, 32), blind_hand (n) and bids (n, 3, 5) as bool, start (n) and bid_jacks (n, 3) as int64.
+    level (n, int64) is only needed for the inputs of the new networks (inputs.py).
     """
     def __init__(self, gametype, deals):
         if gametype not in ('D', 'G'):
@@ -33,6 +34,7 @@ class Games:
         self.gametype = gametype
         self.hands, self.skat, self.start, self.blind_hand, self.bids, self.bid_jacks = (
             deals[key].clone() for key in ('hands', 'skat', 'start', 'blind_hand', 'bids', 'bid_jacks'))
+        self.level = deals.get('level')
         self.device = self.hands.device
         n = self.n = len(self.hands)
         self.rows = torch.arange(n, device=self.device)
@@ -110,10 +112,30 @@ class Games:
         rewards = torch.where((points > 60) | ~self.opponent_has_trick, value + 50, -2 * value - 90).double()
         return rewards + (points - 60).double() / 30 if is_training else rewards
 
-    def features(self, idx, player, discard=False):
+    def sort_suits(self, idx, player, own, others, is_unique):
+        """
+        Suits (n, 4) in the order of the network: sorted by the number of cards (without jacks), see get_card_encoding.
+        Suits with the same value stay in the order D, H, S, C. is_unique: Then everything the player knows about them decides (own cards, other
+        cards, played cards, voids, bids), so it does not matter which one of two suits is hearts and which one is spades.
+        """
+        def count(cards):
+            return (cards & ~self.is_jack).reshape(-1, 4, 8).sum(2)
+        value = 100 * count(own) - 10 * count(others) + own.reshape(-1, 4, 8)[:, :, ACE]
+        if self.gametype == 'D':
+            value[:, 0] = 10000
+        if is_unique:
+            a, b = (1, 2) if player == 0 else (0, 3 - player) # Opponents: first the soloplayer
+            known_bids = (a, b) if player == 0 else (b,)
+            cards = torch.stack((own, others, *(self.played[idx, p] for p in (player, a, b))), 2).reshape(-1, 4, 8, 5)[:, :, :JACK].transpose(2, 3).flatten(2)
+            details = torch.cat((cards, *(self.voids[idx, p, :4, None] for p in (a, b)), *(self.bids[idx, p, :4, None] for p in known_bids)), 2)
+            value = (value << details.shape[2]) + (details << torch.arange(details.shape[2], device=self.device).flip(0)).sum(2)
+        return (value * 4 - torch.arange(4, device=self.device)).argsort(1, descending=True) # Same value: D, H, S, C
+
+    def features(self, idx, player, discard=False, unique_suits=False):
         """
         Input of the network for the games idx, in all of them it is the turn of player (discard: of the soloplayer before the first card).
         Returns obs (n, 555 or 573), history (n, 10, 105) and the encoding (n, 4) for encode_cards. Layout: feature_transformations.py
+        unique_suits: see sort_suits, not for the old networks
         """
         n, step_nr, in_trick = len(idx), self.step_nr, self.step_nr % 3
         is_solo, blind_hand = player == 0, self.blind_hand[idx, None]
@@ -122,12 +144,7 @@ class Games:
         own = hands[:, player]
         others = hands[:, (player + 1) % 3] | hands[:, (player + 2) % 3] | (skat & blind_hand if is_solo else skat)
 
-        # The suits are sorted by the number of cards (without jacks), see get_card_encoding
-        own_count, others_count = ((cards & ~self.is_jack).reshape(n, 4, 8).sum(2) for cards in (own, others))
-        value = 100 * own_count - 10 * others_count + own.reshape(n, 4, 8)[:, :, ACE]
-        if self.gametype == 'D':
-            value[:, 0] = 10000
-        order = (value * 4 - torch.arange(4, device=self.device)).argsort(1, descending=True) # Same value: D, H, S, C
+        order = self.sort_suits(idx, player, own, others, unique_suits)
         encoding = order.argsort(1) # Position of every suit
 
         def encode(planes): # (n, k, 32)

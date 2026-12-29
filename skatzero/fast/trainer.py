@@ -5,11 +5,8 @@ The learning is the same as in skatzero/dmc/trainer.py (Deep Monte Carlo with th
 only forced cards are not learned anymore. The files have the same format, so both trainers can continue the checkpoints of the other one.
 """
 import copy
-import csv
 import math
 import os
-import signal
-import time
 
 import torch
 from torch import nn
@@ -22,14 +19,14 @@ from skatzero.evaluation.vec_engine import check_name, load_nets
 from skatzero.fast.coach import Coach
 from skatzero.fast.deals import DealGenerator
 from skatzero.fast.engine import Games, encode_cards
+from skatzero.fast.run import Run
 
 CHECKPOINTS = 'models/checkpoints'
 MILLION = 1000000
-LOG_INTERVAL = 30 # Seconds
 WARMUP = 500 # Updates without learning if the optimizer state is unknown, otherwise the first steps would be much too large
 
 
-class FastTrainer:
+class FastTrainer(Run):
     """
     Args:
         gametype (string): D or G
@@ -109,7 +106,6 @@ class FastTrainer:
         self.warmup = 0
         self.stats = {f'{key}_{p}': 0 for key in ('mean_episode_return', 'loss') for p in range(3)} # Same keys as the old trainer
         self.ema_nets = None
-        self.stop = False # Ctrl+C
         self.options = {'--init': init, '--coach': coach, '--beta': beta, '--ema': ema, '--lr-decay': decay_frames} # Must not change when continuing
         self.load(init, alpha, momentum, epsilon)
         self.end_frames = self.start_frames + frames * MILLION
@@ -351,54 +347,4 @@ class FastTrainer:
         for p in (1, 2):
             self.stats[f'mean_episode_return_{p}'] = -row['mean_episode_return_0'] / 4
         print(', '.join(f'{key} {value:.4g}' if isinstance(value, float) and key != 'million_moves' else f'{key} {value}' for key, value in row.items()), flush=True)
-        try:
-            with open(os.path.join(self.folder, 'log.csv'), 'a', encoding='utf-8', newline='') as file:
-                writer = csv.DictWriter(file, fieldnames=list(row))
-                if file.tell() == 0:
-                    writer.writeheader()
-                writer.writerow(row)
-        except OSError as error: # E.g. opened in Excel
-            print(f'log.csv could not be written: {error}')
-
-    def request_stop(self, *_):
-        """ Ctrl+C: The current step is finished first, so everything fits together """
-        self.stop = True
-        signal.signal(signal.SIGINT, signal.default_int_handler)
-        print('Stopping after this step ... (Ctrl+C again stops immediately without saving)', flush=True)
-
-    def save_safely(self, is_last):
-        """ An error while saving must not destroy the progress """
-        while True:
-            try:
-                self.save()
-                return
-            except (OSError, RuntimeError) as error: # E.g. the disk is full
-                if not is_last:
-                    print(f'The checkpoint could not be saved, the training goes on: {error}', flush=True)
-                    return
-                print(f'The last checkpoint could not be saved, trying again every minute (Ctrl+C gives up): {error}', flush=True)
-                signal.signal(signal.SIGINT, signal.default_int_handler)
-                time.sleep(60)
-
-    def start(self):
-        if self.frames >= self.end_frames:
-            print('This run is already finished. Use more frames to continue it.')
-            return
-        old_handler = signal.signal(signal.SIGINT, self.request_stop)
-        history, last_log, last_frames, is_last = [], time.perf_counter(), self.frames, False
-        try:
-            while not is_last:
-                before = self.frames
-                history.append(self.train_step())
-                is_last = self.frames >= self.end_frames or self.stop
-                is_checkpoint = self.frames // self.save_interval > before // self.save_interval or is_last
-                seconds = time.perf_counter() - last_log
-                if is_checkpoint or seconds > LOG_INTERVAL:
-                    self.seconds += seconds
-                    self.log(history, (self.frames - last_frames) / seconds)
-                    if is_checkpoint:
-                        self.save_safely(is_last)
-                    history, last_log, last_frames = [], time.perf_counter(), self.frames
-        finally:
-            signal.signal(signal.SIGINT, old_handler)
-        print('Stopped and saved. The same command continues the run.' if self.frames < self.end_frames else f'Finished. Checkpoints: {self.folder}')
+        self.write_rows([row])

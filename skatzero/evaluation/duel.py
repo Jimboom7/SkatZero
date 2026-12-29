@@ -27,7 +27,7 @@ import numpy as np
 import torch
 
 from skatzero.evaluation.simulation import read_dealers_from_log
-from skatzero.evaluation.vec_engine import VecGames, choose_discards, convert_deal, deal_cards, knows_discard, load_nets, resolve_source, stack_deals
+from skatzero.evaluation.vec_engine import choose_discards, convert_deal, deal_cards, knows_discard, load_nets, play_games, resolve_source, stack_deals
 from skatzero.game.player import Player
 from skatzero.game.round import Round
 from skatzero.game.utils import init_32_deck
@@ -79,7 +79,7 @@ def play_chunk(gametype, deals, nets_a, nets_b, nets_discard):
     deals_a = choose_discards(gametype, deals, (nets_discard or nets_a)[0])
     deals_b = deals_a if nets_discard else choose_discards(gametype, deals, nets_b[0])
     games = [(deals_a, nets_a, nets_b), (deals_b, nets_b, nets_a), (deals_b, nets_b, nets_b)]
-    return np.stack([VecGames(gametype, deals).play([solo[0], opponents[1], opponents[2]]) for deals, solo, opponents in games], 1)
+    return np.stack([play_games(gametype, deals, [solo[0], opponents[1], opponents[2]]) for deals, solo, opponents in games], 1)
 
 def work(tasks, results, gametype, sources):
     """ Process which plays chunks until it is stopped """

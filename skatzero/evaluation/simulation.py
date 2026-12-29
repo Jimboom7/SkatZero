@@ -207,6 +207,9 @@ def set_dealer_data(match, gametype):
         dealer.bids[1] = swap_bids(dealer.bids[1], 'D', match.gameType[0])
         dealer.bids[2] = swap_bids(dealer.bids[2], 'D', match.gameType[0])
 
+    dealer.game = match.gameType[0]
+    dealer.max_bids = [match.maxReizungen[(match.alleinspielerInd + i) % 3] for i in range(3)]
+
     dealer.blind_hand = match.is_hand
     dealer.open_hand = match.gameType.startswith('NO') # NO and NOH
 

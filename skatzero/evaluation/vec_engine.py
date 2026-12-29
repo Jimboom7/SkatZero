@@ -19,6 +19,8 @@ import numpy as np
 import torch
 
 from skatzero.env.skat import SkatEnv
+from skatzero.fast import network, play
+from skatzero.fast.engine import Games
 from skatzero.game.utils import card_point_value, card_ranks, card_suits
 
 CARDS = [suit + rank for suit in card_suits for rank in card_ranks] # Index: suit (D, H, S, C) * 8 + rank (7, 8, 9, Q, K, T, A, J)
@@ -254,6 +256,9 @@ def find_checkpoints(name):
 def get_versions(folder, suffix=''):
     """ Versions <number><suffix> of a checkpoint folder in ascending order: complete ones and ones without all three positions """
     files = set(os.listdir(folder))
+    new_networks = [re.fullmatch(rf'net_(\d+){re.escape(suffix)}\.pth', file) for file in files] # All positions in one file
+    if any(new_networks):
+        return [f'{number}{suffix}' for number in sorted(int(match[1]) for match in new_networks if match)], []
     matches = [re.fullmatch(rf'[012]_(\d+){re.escape(suffix)}\.pth', file) for file in files]
     versions = [f'{number}{suffix}' for number in sorted({int(match[1]) for match in matches if match})]
     complete = [version for version in versions if all(f'{position}_{version}.pth' in files for position in range(3))]
@@ -272,10 +277,10 @@ def resolve_source(source):
 
 def load_nets(source, gametype):
     """
-    The three networks of a source, on the CPU:
+    The three networks of a source, on the CPU. The new ones (network.py) are the same for both opponents.
         models/latest       Folder with <gametype>_<position>.pth. Without .pth files .onnx files are used, they need onnxruntime
         git:<commit>        models/latest of an older commit
-        <folder>:<version>  Checkpoints <position>_<version>.pth, folder is a path or a name below models/checkpoints.
+        <folder>:<version>  Checkpoints <position>_<version>.pth or net_<version>.pth, folder is a path or a name below models/checkpoints.
                             Versions: 17200, 17200_ema, last, first, last_ema, first_ema
     """
     if source.startswith('git:'):
@@ -285,6 +290,8 @@ def load_nets(source, gametype):
     folder, version = split_source(resolve_source(source))
     if version is not None:
         folder = find_checkpoints(folder)
+        if os.path.isfile(f'{folder}/net_{version}.pth'):
+            return load_new_nets(f'{folder}/net_{version}.pth', gametype)
         files = [f'{folder}/{position}_{version}.pth' for position in range(3)]
         complete, _ = get_versions(folder)
         hint = f'. Complete versions in this folder: {complete[0]} to {complete[-1]}' if complete else ''
@@ -298,6 +305,12 @@ def load_nets(source, gametype):
         if not os.path.isfile(file):
             raise FileNotFoundError(f'{file} not found{hint}')
     return check_nets([load_net(file) if file.endswith('.pth') else load_onnx(file) for file in files], source, gametype)
+
+def load_new_nets(file, gametype):
+    file_gametype, (solo, opponents) = network.load_nets(file)
+    if file_gametype != gametype:
+        raise ValueError(f'{file} belongs to the game type {file_gametype}, not to {gametype}')
+    return [solo, opponents, opponents]
 
 def check_nets(nets, source, gametype):
     """ The networks of Null have other inputs """
@@ -346,7 +359,7 @@ def read_from_git(commit, file):
 
 def knows_discard(net):
     """ The features of the discard are new since September 19, 2024, older networks never learned to discard """
-    return not isinstance(net, torch.nn.Module) or bool(net.fc_layers[0].weight[:, 128+530:128+534].any())
+    return not hasattr(net, 'fc_layers') or bool(net.fc_layers[0].weight[:, 128+530:128+534].any())
 
 def get_values(net, obs, history, rows, cards, batch_size=1024):
     """
@@ -386,7 +399,7 @@ def convert_deal(players, game_round):
     dealer = game_round.dealer
     return {'hands': [to_mask(player.current_hand) for player in players], 'skat': to_mask(dealer.skat),
             'start': game_round.current_player, 'blind_hand': bool(game_round.blind_hand),
-            'bids': [[bid[suit] == 1 for suit in 'DHSCN'] for bid in dealer.bids], 'bid_jacks': dealer.bid_jacks}
+            'bids': [[bid[suit] == 1 for suit in 'DHSCN'] for bid in dealer.bids], 'bid_jacks': dealer.bid_jacks, 'level': dealer.get_level()}
 
 def stack_deals(deals):
     return {key: np.array([deal[key] for deal in deals]) for key in deals[0]}
@@ -401,8 +414,22 @@ def deal_cards(gametype, seeds):
         deals.append(convert_deal(env.game.players, env.game.round))
     return stack_deals(deals)
 
+def is_new(net):
+    """ The new networks have more inputs and need the engine of the fast training, which has the same rules """
+    return isinstance(net, (network.SkatNet, network.OldNet))
+
+def play_games(gametype, deals, nets):
+    """ Results of the soloplayer if the three networks play these deals """
+    if any(is_new(net) for net in nets):
+        return play.play(gametype, {key: torch.from_numpy(value) for key, value in deals.items()}, nets).numpy()
+    return VecGames(gametype, deals).play(nets)
+
 def choose_discards(gametype, deals, net):
     """ The same deals after the best discards according to the network of the soloplayer """
+    if is_new(net):
+        games = Games(gametype, {key: torch.from_numpy(value) for key, value in deals.items()})
+        play.discard_best(games, net)
+        return {**deals, 'hands': games.hands.numpy(), 'skat': games.skat.numpy()}
     games = VecGames(gametype, deals)
     games.discard_best(net)
     return {**deals, 'hands': games.hands, 'skat': games.skat}
