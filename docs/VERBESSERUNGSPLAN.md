@@ -610,7 +610,21 @@ Aufbau und Varianten (Farbspiel, je 2,5 Mio. Entscheidungen):
 | Ohne Zufallskarten, mit der Hälfte Schüler-Partien (`v2`, 1,5 Mio.) | −30,4 und −29,5 statt −30,8, also kein Unterschied |
 | Grand (1,5 Mio.) | `v4` −23,0 ± 1,2, `v0` −39,0 ± 1,3, `v4` mit fünf Eingaben −23,2 ± 1,2 |
 | Erweitertes altes Netz: Ein älterer Stand lernt 1,2 Mio. Entscheidungen von `models/latest` | unverändert −2,95 ± 0,57, mit Blöcken 512x4 −1,73 ± 0,56, direkt gegeneinander +0,27 ± 0,49. Es verliert also nichts, ein Vorteil ist im Kleinen nicht belegt |
-| Selbstspiel von null, `v4` direkt gegen `v0` | nach 1 Mio. Entscheidungen +11,3 ± 1,2, nach 2 Mio. +5,5 ± 1,1: allein +7,2 ± 1,1, als Gegenspieler −1,8 ± 1,1 |
+
+Selbstspiel von null (Farbspiel, je 2 Mio. Entscheidungen, nur Lernen aus Ergebnissen wie in Phase 3). Duelle gegen den ersten Lauf von `v0`, 8.000 Deals, ±1,2:
+
+| Netz | Score | als Alleinspieler | als Gegenspieler |
+|---|---|---|---|
+| `v0`, zweiter Lauf | −6,9 | −6,1 | −0,8 |
+| `v4`, zwei Läufe | +5,5 / +8,5 | +7,2 / +11,5 | −1,8 / −3,0 |
+| `v4-value` | +13,6 | +12,5 | +1,1 |
+| `v1` | +4,2 | +6,4 | −2,3 |
+| `v4` mit gemeinsamem Grundwert aller Karten (Dueling), zwei Läufe | +4,3 / +18,8 | +8,8 / +18,1 | −4,5 / +0,6 |
+| `v4` mit eigenem Netz je Gegenspieler | −17,1 | −7,1 | −10,0 |
+
+- Alle neuen Netze mit einem gemeinsamen Gegenspieler-Netz lernen auch im Selbstspiel schneller als das alte. Der Vorsprung kommt ganz aus dem Alleinspiel, als Gegenspieler gibt es keinen klaren Unterschied.
+- Getrennte Netze für die beiden Gegenspieler waren klar schlechter, das gemeinsame Netz aus 8.1 bleibt.
+- Zwei gleiche Läufe unterscheiden sich um bis zu 15 Punkte. **Für Phase 3 heißt das:** Varianten nie nach einem einzelnen Selbstspiel-Lauf von null auswählen und besonders auf das Gegenspiel achten.
 
 **Prüfung:** Ein zweiter Agent hat alle Trainingsdaten mit einer eigenen Umsetzung nachgerechnet (34.788 Entscheidungen, keine Abweichung) und kein Leck verdeckter Karten gefunden. Seine Funde bei abgebrochenen und fortgesetzten Läufen sind behoben und durch Tests abgedeckt. Eingaben, legale Karten und Ergebnisse der alten Netze sind in 190.756 Lagen bitgleich geblieben. Der GPU-Code lief auf einem simulierten CUDA-Gerät, die Netze auch mit PyTorch 2.1.2 und dem Windows-Python unter Wine.
 
