@@ -1,7 +1,7 @@
 """
 Plays duels between all networks of a distillation (distill.py) and the teacher, only on the CPU.
 
-    python compare_nets.py D auswahl_D --deals 50000
+    python compare_nets.py D selection_D --deals 50000
 
 Every duel is also saved in testresults/duels.csv, the table at the end in testresults/<run>.csv.
 """

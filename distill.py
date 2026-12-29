@@ -1,10 +1,10 @@
 """
 New networks for suit games (D) and Grand (G) learn from an existing model on the GPU (phase 2 of docs/VERBESSERUNGSPLAN.md).
 
-    python distill.py D auswahl_D --teacher main_D:23200_ema --nets v0 v1 v2 v4 --decisions 200
-    python compare_nets.py D auswahl_D
+    python distill.py D selection_D --teacher main_D:last_ema --nets v1 v2 v4 v4-1024x6 --decisions 200
+    python compare_nets.py D selection_D
 
-All networks learn from the same games. Their names are explained in skatzero/fast/network.py, e.g. v2-1024x6+winner.
+All networks learn from the same games. Their names are explained in skatzero/fast/network.py, e.g. v4-1024x6+winner.
 The same command continues an interrupted run, more decisions make it longer. Ctrl+C saves and stops.
 """
 import argparse
