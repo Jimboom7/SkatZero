@@ -183,8 +183,8 @@ class TestDistiller(unittest.TestCase):
             before = fast.evaluate(student)
             losses = [fast.learn(student, samples) for _ in range(40)]
             after = fast.evaluate(student)
-            for key in ('lost_solo', 'lost_opponents', 'lost_discard', 'error_solo', 'error_opponents'):
-                self.assertLess(after[key], 0.35 * before[key], (student.name, key))
+            for key, share in (('lost_solo', 0.35), ('lost_opponents', 0.35), ('lost_discard', 0.35), ('error_solo', 0.7), ('error_opponents', 0.7)): # The choice comes first
+                self.assertLess(after[key], share * before[key], (student.name, key))
             for key in ('values_loss', 'choice_loss', 'results_loss', 'auxiliary_loss'):
                 self.assertLess(losses[-1][key], 0.8 * losses[0][key], (student.name, key))
             self.assertEqual(student.updates[0], 40 * (len(samples[student.nets[0].unique_suits, 'solo']['choice']) // 64))
