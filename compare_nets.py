@@ -34,24 +34,29 @@ def read_run(name):
             values = {row['net']: row for row in csv.DictReader(file)}
     return options['--nets'], options['--teacher'], values
 
-def get_table(results):
-    """ results: {net: results of all deals, see duel}. Returns {net: mean and standard error of the values}, the best one first. All networks played the same deals """
+def get_table(results, base=None):
+    """
+    results: {net: results of all deals, see duel}. Returns {net: mean and standard error of the values}, the best one first.
+    base: network for the differences, default: the best one. They are more exact than the scores, because all networks played the same deals.
+    """
     scores = {net: rewards[:, 0] - rewards[:, 1] for net, rewards in results.items()}
-    best = max(scores, key=lambda net: scores[net].mean())
+    order = sorted(scores, key=lambda net: -scores[net].mean())
+    base = base or order[0]
     table = {}
-    for net in sorted(scores, key=lambda net: -scores[net].mean()):
-        values, difference = summarize(results[net]), scores[net] - scores[best]
+    for net in order:
+        values, difference = summarize(results[net]), scores[net] - scores[base]
         table[net] = {name: values[name] for name in ('score', 'as soloplayer', 'as opponents')}
-        table[net]['to the best'] = difference.mean(), difference.std() / len(difference) ** 0.5
+        table[net]['compared to ' + base] = difference.mean(), difference.std() / len(difference) ** 0.5
     return table
 
 def print_table(table, log, against, deals):
     print(f'\nNetworks against {against}, {deals} deals:')
-    width = max(len(net) for net in table)
-    print(f'{"":{width}}' + ''.join(f'{name:>18}' for name in list(table.values())[0]) + ''.join(f'{name:>12}' for name in LOG_VALUES.values()))
+    width, names = max(len(net) for net in table), list(list(table.values())[0])
+    print(f'{"":{width}}' + ''.join(f'{name:>{max(len(name) + 3, 18)}}' for name in names) + ''.join(f'{name:>12}' for name in LOG_VALUES.values()))
     for net, values in table.items():
-        print(f'{net:{width}}' + ''.join(f'{format_value(value):>18}' for value in values.values()) + ''.join(f'{float(log.get(net, {}).get(key, "nan")):12.2f}' for key in LOG_VALUES))
-    print('A difference to the best network counts from 2 standard errors on')
+        print(f'{net:{width}}' + ''.join(f'{format_value(values[name]):>{max(len(name) + 3, 18)}}' for name in names)
+              + ''.join(f'{float(log.get(net, {}).get(key, "nan")):12.2f}' for key in LOG_VALUES))
+    print(f'A difference {names[-1]} counts from 2 standard errors on')
 
 def save_table(table, log, file):
     os.makedirs(os.path.dirname(file), exist_ok=True)
@@ -67,6 +72,7 @@ def main():
     parser.add_argument('name', help='run of distill.py')
     parser.add_argument('--version', default='last', help='million decisions of the networks, default: last')
     parser.add_argument('--against', metavar='MODEL', help='opponent, default: the (last) teacher')
+    parser.add_argument('--base', metavar='NET', help='the table shows the differences to this network, default: the best one')
     add_arguments(parser)
     args = parser.parse_args()
     if min(args.deals, args.processes) < 1:
@@ -75,13 +81,15 @@ def main():
     try:
         try:
             nets, teacher, log = read_run(args.name)
+            if args.base and args.base not in nets:
+                raise ValueError(f'{args.base} is not one of the networks {" ".join(nets)}')
             against = args.against or teacher[-1]
             sources = [f'{args.name}{f"/{net}" if len(nets) > 1 else ""}:{args.version}' for net in nets]
             sources = [check_sources(args.gametype, source, against, None)[0] for source in sources]
         except (OSError, ValueError) as error:
             raise SystemExit(f'Error: {error}') from None
         chunks = get_chunks(args.gametype, args.deals)
-        table = get_table({net: run_duel(args.gametype, source, against, chunks, processes=args.processes) for net, source in zip(nets, sources)})
+        table = get_table({net: run_duel(args.gametype, source, against, chunks, processes=args.processes) for net, source in zip(nets, sources)}, args.base)
     except KeyboardInterrupt:
         raise SystemExit('Stopped') from None
     print_table(table, log, against, args.deals)

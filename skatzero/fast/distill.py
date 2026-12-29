@@ -24,7 +24,7 @@ from skatzero.fast.run import Run
 NOISY_GAMES, NOISE = 0.5, 0.1 # In half of the games 10 % of the cards are random, so the networks also learn unusual situations
 TEMPERATURE = 2 # Points: The values become probabilities of the cards, cards with this distance to the best one still have a good chance
 ERROR = 5 # Points: Larger errors of the values only count linearly
-WEIGHTS = {'values': 1, 'choice': 3, 'lost': 3, 'results': 1, 'auxiliary': 0.1} # Losses, see Distiller.get_losses
+WEIGHTS = {'values': 1, 'choice': 10, 'lost': 10, 'results': 1, 'auxiliary': 0.1} # Losses, see Distiller.get_losses
 AVERAGE = 0.999 # Decay of the averaged weights per update
 
 

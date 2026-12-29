@@ -260,15 +260,18 @@ class TestDistiller(unittest.TestCase):
             compare_nets.main()
         with open('testresults/several_D.csv', encoding='utf-8') as file:
             rows = list(csv.DictReader(file))
-        self.assertEqual([(row['net'], float(row['score']), float(row['to the best'])) for row in rows], [('v4-32x1', 9, 0), ('v2-32x1', -4.5, -13.5)])
-        self.assertAlmostEqual(float(rows[1]['to the best error']), 15 * 0.09 ** 0.5 / 10 ** 0.5, 3)
+        self.assertEqual([(row['net'], float(row['score']), float(row['compared to v4-32x1'])) for row in rows], [('v4-32x1', 9, 0), ('v2-32x1', -4.5, -13.5)])
+        self.assertAlmostEqual(float(rows[1]['compared to v4-32x1 error']), 15 * 0.09 ** 0.5 / 10 ** 0.5, 3)
         self.assertGreater(float(rows[0]['lost_opponents']), 0)
         with open('testresults/duels.csv', encoding='utf-8') as file:
             self.assertEqual([(row['A'], row['B']) for row in csv.DictReader(file)], [(f'several_D/{net}:1', LATEST) for net in ('v2-32x1', 'v4-32x1')])
+        with patch.object(duel, 'duel', results), patch('sys.argv', ['compare_nets.py', 'D', 'several_D', '--deals', '10', '--base', 'v2-32x1']):
+            compare_nets.main()
+        self.assertRegex(self.output.getvalue().splitlines()[-4], r'v4-32x1 .* \+13.50 \+- 1.42 ')
         with patch('sys.argv', ['compare_nets.py', 'D', 'one_D', '--deals', '3', '--processes', '1']): # A real duel
             compare_nets.main()
         self.assertIn('v2-32x1', self.output.getvalue().splitlines()[-3])
-        for arguments, message in (['no_run_D'], 'not found'), (['one_D', '--version', '7'], 'net_7|7.pth'), ([os.path.dirname(LATEST)], 'no distillation'):
+        for arguments, message in (['no_run_D'], 'not found'), (['one_D', '--version', '7'], 'net_7|7.pth'), (['one_D', '--base', 'v1'], 'v1 is not one of'), ([os.path.dirname(LATEST)], 'no distillation'):
             with patch('sys.argv', ['compare_nets.py', 'D', *arguments]), self.assertRaisesRegex(SystemExit, message):
                 compare_nets.main()
 
