@@ -23,7 +23,7 @@ LOG_VALUES = {'lost_solo': 'lost solo', 'lost_opponents': 'lost opp.', 'lost_dis
 
 
 def read_run(name):
-    """ Folder, options and the last values of all networks in the log """
+    """ Networks, teachers and the last values of all networks in the log """
     folder = find_checkpoints(name)
     if not os.path.isfile(f'{folder}/state.tar'):
         raise FileNotFoundError(f'{folder} contains no distillation')

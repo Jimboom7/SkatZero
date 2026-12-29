@@ -22,9 +22,9 @@ from skatzero.fast.play import choose_discard, get_card_decisions, get_pair_deci
 from skatzero.fast.run import Run
 
 NOISY_GAMES, NOISE = 0.5, 0.1 # In half of the games 10 % of the cards are random, so the networks also learn unusual situations
-TEMPERATURE = 2 # Points: Cards with this distance to the best one still count for the choice
+TEMPERATURE = 2 # Points: The values become probabilities of the cards, cards with this distance to the best one still have a good chance
 ERROR = 5 # Points: Larger errors of the values only count linearly
-WEIGHTS = {'values': 1, 'choice': 1, 'results': 1, 'auxiliary': 0.1, 'lost': 0, 'important': 0}
+WEIGHTS = {'values': 1, 'choice': 3, 'lost': 3, 'results': 1, 'auxiliary': 0.1} # Losses, see Distiller.get_losses
 AVERAGE = 0.999 # Decay of the averaged weights per update
 
 
@@ -102,7 +102,7 @@ class Distiller(Run):
         self.students = [Student(gametype, net, self.device, learning_rate) for net in nets]
         self.orders = sorted({student.nets[0].unique_suits for student in self.students}) # Of the suits
         self.has_steps = any(not student.nets[0].options.has_pairs for student in self.students)
-        self.options = {'--teacher': teacher, '--nets': list(nets), '--student-games': student_games} # Must not change when continuing
+        self.options = {'--teacher': teacher, '--nets': list(nets), '--student-games': [student_games]} # Must not change when continuing
         self.rewards = torch.tensor([get_result_rewards(gametype, is_hand) for is_hand in (0, 1)], device=self.device)
         self.frames = self.seconds = 0
         self.end_frames = frames * trainer.MILLION
@@ -133,7 +133,7 @@ class Distiller(Run):
             raise ValueError(f'{path} contains networks for the game type {state["gametype"]}')
         for option, value in state['options'].items():
             if self.options[option] != value:
-                raise ValueError(f'The run in {self.folder} was started with {option} {value}, not {self.options[option]}. '
+                raise ValueError(f'The run in {self.folder} was started with {option} {" ".join(map(str, value))}, not {" ".join(map(str, self.options[option]))}. '
                                  'Please use the same options to continue it, or another name for a new run')
         self.frames, self.seconds = state['frames'], state['seconds']
         for student, student_state in zip(self.students, state['students']):
@@ -261,7 +261,14 @@ class Distiller(Run):
         return self.rewards[sample['blind_hand'].long(), sample['results']] + (sample['points'] - 60) / 30
 
     def get_losses(self, student, net, sample):
-        """ Losses of every decision: values and choice of the teacher, results of the games, auxiliary outputs """
+        """
+        Losses of every decision:
+            values: difference to the values of the teacher for all legal cards
+            choice: difference to the probabilities of the cards for the teacher (Kullback-Leibler divergence)
+            lost: expected points lost with the own probabilities (tens), so decisions that change the result of the game count most
+            results: result of the game after the played card
+            auxiliary: who has the hidden cards and which side gets every card
+        """
         with torch.autocast(self.device.type, torch.bfloat16, enabled=self.amp):
             state = net.encode((sample['obs'], sample['history'], sample['extra']))
             legal = sample['values'] > -math.inf
@@ -277,9 +284,7 @@ class Distiller(Run):
         log_choice = (points / TEMPERATURE).masked_fill(~legal, -1e9).log_softmax(1)
         best = (target / TEMPERATURE).masked_fill(~legal, -1e9).log_softmax(1)
         losses['choice'] = (best.exp() * (best - log_choice) * legal).sum(1)
-        worse = target.masked_fill(~legal, -math.inf).amax(1, keepdim=True) - target # Points lost with every card
-        losses['lost'] = (log_choice.exp() * worse * legal).sum(1) / 10
-        losses['important'] = losses['choice'] * (((worse * legal).sum(1) / legal.sum(1)) / 10).clamp(0.2, 10)
+        losses['lost'] = (log_choice.exp() * (sample['values'].amax(1, keepdim=True) - target) * legal).sum(1) / 10
 
         rows = torch.arange(len(points), device=self.device)
         if net.options.has_classes:
@@ -333,8 +338,9 @@ class Distiller(Run):
 
     def train_step(self):
         """ The teacher plays a batch of games, all networks learn from it """
-        learning_rate = self.set_learning_rate()
-        student = self.students[len(self.students) * torch.randint(2**20, (1,)).item() // 2**20] if self.student_games and self.frames >= self.end_frames / 2 else None
+        learning_rate, student = self.set_learning_rate(), None
+        if self.student_games and self.frames >= self.end_frames / 2:
+            student = self.students[int(torch.rand(1) * len(self.students))]
         samples = self.play(self.deals.deal(self.num_games), student=student)
         stats = []
         for student in self.students:
@@ -353,7 +359,7 @@ class Distiller(Run):
     def evaluate(self, student):
         """
         Averaged weights in games they have never seen. lost: points per decision compared to the best card for the teacher (opponents: points of the soloplayer),
-        error: standard deviation from the values of the teacher, result: standard deviation from the results
+        error: mean distance (square) to the values of the teacher, result: to the results of the games
         """
         values = {}
         for net, kind in zip(student.averages, ('solo', 'opponents')):

@@ -17,7 +17,7 @@ from skatzero.fast.network import RESULTS, Options, create_nets, save_nets
 from skatzero.fast.play import choose_discard, get_card_decisions, get_pair_decisions, play
 from skatzero.game.utils import get_points
 
-NAMES = ('v0', 'v1', 'v2', 'v3', 'v4', 'v2-64x2-value+winner+points+level+highest', 'v4-96x1-steps+suits')
+NAMES = ('v0', 'v1', 'v2', 'v3', 'v4', 'v2-64x2-value+winner+points+level+highest', 'v4-96x1-steps+suits+sums')
 
 def random_card(legal):
     return (torch.rand(legal.shape) + legal).argmax(1)
@@ -134,11 +134,12 @@ class TestNetworks(unittest.TestCase):
         torch.manual_seed(1)
 
     def test_names(self):
-        options = Options('v3-1024x6-value-steps+winner+suits')
-        self.assertEqual((options.version, options.width, options.blocks, options.has_classes, options.has_pairs, options.unique_suits, options.extras),
-                         ('v3', 1024, 6, False, False, True, ['second', 'winner']))
+        options = Options('v3-1024x6-value-steps+winner+suits+sums')
+        self.assertEqual((options.version, options.width, options.blocks, options.has_classes, options.has_pairs, options.unique_suits, options.has_sums, options.extras),
+                         ('v3', 1024, 6, False, False, True, True, ['second', 'winner']))
         options = Options('v1')
-        self.assertEqual((options.width, options.blocks, options.has_classes, options.has_pairs, options.unique_suits, options.extras), (512, 4, True, True, False, ['second']))
+        self.assertEqual((options.width, options.blocks, options.has_classes, options.has_pairs, options.unique_suits, options.has_sums, options.extras),
+                         (512, 4, True, True, False, False, ['second']))
         for name in ('v5', 'v2-winner', 'v2+value', 'v2-512', 'v2-', 'v0-value', 'v0+winner', ''):
             with self.assertRaises(ValueError):
                 Options(name)
@@ -204,6 +205,20 @@ class TestNetworks(unittest.TestCase):
                         expected[row, plane, position] = 1
             self.assertTrue(torch.equal(planes, expected))
         play_random_games('D', DealGenerator('D', seed=1, shuffles=512).deal(20), step=compare)
+
+    def test_sums(self):
+        nets, calls = create_nets('D', 'v2-32x1+sums'), []
+        for net in nets:
+            net.start.register_forward_pre_hook(lambda _, inputs: calls.append(inputs[0]))
+        def compare(games, idx, player, legal, discard):
+            get_card_decisions(games, idx, player, legal, discard).rate(nets[int(player > 0)])
+            sums = calls.pop()[:, 555:795] if player == 0 else calls.pop()[:, 574:814]
+            solo = games.solo_points[idx] + ((games.skat[idx] & ~games.blind_hand[idx, None]) * games.points).sum(1) * (player == 0)
+            expected = (solo, games.opponent_points[idx]) if player == 0 else (games.opponent_points[idx], solo)
+            for i, points in enumerate(expected): # 120 inputs: at least 120, at least 119, ..., at least 1 point
+                self.assertTrue(torch.equal(sums[:, 120*i:120*i+120], (points[:, None] >= torch.arange(120, 0, -1)).float()))
+        with torch.no_grad():
+            play_random_games('D', DealGenerator('D', seed=1, shuffles=512).deal(20), step=compare)
 
     def test_points(self):
         # Certain results give exactly the reward of the game
