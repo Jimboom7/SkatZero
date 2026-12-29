@@ -640,12 +640,13 @@ Selbstspiel von null (Farbspiel, je 2 Mio. Entscheidungen, nur Lernen aus Ergebn
 | `v4-value` | +13,6 | +12,5 | +1,1 |
 | `v1` | +4,2 | +6,4 | −2,3 |
 | `v4` mit gemeinsamem Grundwert aller Karten (Dueling), zwei Läufe | +4,3 / +18,8 | +8,8 / +18,1 | −4,5 / +0,6 |
+| `v4` mit Lernrate 3e-4 statt 1e-3 | +1,5 | +2,6 | −1,1 |
 | `v4` mit eigenem Netz je Gegenspieler | −17,1 | −7,1 | −10,0 |
 
 - Alle neuen Netze mit einem gemeinsamen Gegenspieler-Netz lernen auch im Selbstspiel schneller als das alte. Der Vorsprung kommt ganz aus dem Alleinspiel, als Gegenspieler gibt es keinen klaren Unterschied.
-- Getrennte Netze für die beiden Gegenspieler waren klar schlechter, das gemeinsame Netz aus 8.1 bleibt.
+- Getrennte Netze für die beiden Gegenspieler waren klar schlechter, das gemeinsame Netz aus 8.1 bleibt. Eine Ausgabe mit der Karte als Eingabe wie im alten Netz war nach 0,4 Mio. Entscheidungen nicht besser und wurde abgebrochen.
 - Zwei gleiche Läufe unterscheiden sich um bis zu 15 Punkte. **Für Phase 3 heißt das:** Varianten nie nach einem einzelnen Selbstspiel-Lauf von null auswählen und besonders auf das Gegenspiel achten.
 
-**Prüfung:** Ein zweiter Agent hat alle Trainingsdaten mit einer eigenen Umsetzung nachgerechnet (34.788 Entscheidungen, keine Abweichung) und kein Leck verdeckter Karten gefunden. Seine Funde bei abgebrochenen und fortgesetzten Läufen sind behoben und durch Tests abgedeckt. Eingaben, legale Karten und Ergebnisse der alten Netze sind in 190.756 Lagen bitgleich geblieben. Der GPU-Code lief auf einem simulierten CUDA-Gerät, die Netze auch mit PyTorch 2.1.2 und dem Windows-Python unter Wine.
+**Prüfung:** Ein zweiter Agent hat 34.788 Trainingsbeispiele mit einer eigenen Umsetzung nachgerechnet (keine Abweichung) und kein Leck verdeckter Karten gefunden. Seine Funde bei abgebrochenen und fortgesetzten Läufen sind behoben und durch Tests abgedeckt. Eingaben, legale Karten und Ergebnisse der alten Netze sind in 190.756 Lagen bitgleich geblieben. Der GPU-Code lief auf einem simulierten CUDA-Gerät, die Netze auch mit PyTorch 2.1.2 und dem Windows-Python unter Wine.
 
 **Nicht geprüft:** echte GPU, echtes Windows, Läufe über Stunden. **Eine höhere Spielstärke ist noch nicht gemessen**, die Übertragung soll den Lehrer erst einmal nur erreichen.
