@@ -15,7 +15,7 @@ Alle Befehle im Hauptordner des Repos ausführen. `D` ist das Farbspiel, der Gra
 | 5. Abnahme | CPU | 10 Minuten | Wie nah ist er am Lehrer? |
 | 6. Grand | GPU | 12–16 Stunden, 4. und 5. Nacht | Dasselbe für den Grand |
 
-Die Zeiten sind aus dem Tempo von Phase 1 hochgerechnet, nicht gemessen. Das wirkliche Tempo zeigt Schritt 1, danach steht in jeder Ausgabe die Restzeit.
+Die Zeiten sind aus dem Tempo von Phase 1 hochgerechnet, nicht gemessen. Das wirkliche Tempo zeigt Schritt 1, danach steht in jeder Ausgabe die Restzeit. Alle Läufe zusammen brauchen rund 25 GB Speicherplatz.
 
 ## 0. Vorbereitung
 
@@ -75,8 +75,8 @@ Die Tabelle liegt auch in `testresults/auswahl_D.csv`. Bist du unsicher, schick 
 Zwei Läufe ab `main_D`, einmal unverändert und einmal größer. `--grow` baut zusätzliche Residual-Blöcke ein, die am Anfang nichts bewirken. Das größere Netz startet also genau so stark wie `main_D`.
 
 ```sh
-python train_fast.py D weiter_D --init main_D --frames 2000 --lr-decay 1000 --ema 0.999 --coach --amp
-python train_fast.py D gross_D --init main_D --frames 2000 --lr-decay 1000 --ema 0.999 --coach --amp --grow 1024x4
+python train_fast.py D weiter_D --init main_D --frames 2000 --lr-decay 1000 --ema 0.999 --coach --amp --save-interval 200
+python train_fast.py D gross_D --init main_D --frames 2000 --lr-decay 1000 --ema 0.999 --coach --amp --save-interval 200 --grow 1024x4
 python duel.py D gross_D:last_ema weiter_D:last_ema --deals 200000
 python duel.py D gross_D:last_ema main_D:23200_ema --deals 200000
 python duel.py D weiter_D:last_ema main_D:23200_ema --deals 200000
@@ -111,7 +111,7 @@ python duel.py D netz_D:last main_D:23200_ema --deals 200000
 
 ## 6. Grand
 
-Für den Grand fehlt noch Phase 1. Der Coach hat sich beim Farbspiel bewährt, deshalb reicht hier der Hauptlauf. Hat sich in Schritt 3 das größere Netz gelohnt, zusätzlich `--grow 1024x4` anhängen, der Lauf dauert dann 2- bis 3-mal so lange.
+Für den Grand fehlt noch Phase 1. Der Coach hat sich beim Farbspiel bewährt, deshalb reicht hier der Hauptlauf. Hat sich in Schritt 3 das größere Netz gelohnt, zusätzlich `--save-interval 200 --grow 1024x4` anhängen, der Lauf dauert dann 2- bis 3-mal so lange.
 
 ```sh
 python train_fast.py G main_G --init skat_lstm_G --frames 6000 --lr-decay 2000 --ema 0.999 --coach --amp
